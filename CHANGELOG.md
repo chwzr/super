@@ -457,10 +457,11 @@
   `/new` and `/resume` do the same.
 - A workflow run that still works when the conversation changes
   (`switch_session`, `new_session`, `/new`, `/resume`) stores its end in the
-  conversation it started in. Its end went into the new conversation, a
-  conversation of its own for `/new`, and the conversation it started in
-  announced it as cut off by the end of its process when it was opened
-  again.
+  conversation it started in, also when the session comes back to that
+  conversation while the run still stops. Its end went into the new
+  conversation, a conversation of its own for `/new`, and the conversation
+  it started in announced it as cut off by the end of its process when it
+  was opened again.
 - With `worktree.baseRef` `fresh`, a fetch of an `origin` that does not
   answer is stopped at its 30-second limit with the transport it started
   (`git remote-http`, `ssh`). Only `git` itself was killed, and every

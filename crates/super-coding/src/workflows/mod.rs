@@ -178,6 +178,10 @@ pub type WorkflowApprover = Arc<
 pub struct WorkflowRuntime {
     parent: Weak<AgentSession>,
     runs: Mutex<Vec<Arc<RunRecord>>>,
+    /// The ids of the runs [`forget_runs`](Self::forget_runs) forgot: this
+    /// process still stores their ends, so none of them was cut off by the
+    /// end of its process.
+    forgotten: Mutex<Vec<String>>,
     next_id: AtomicU64,
     /// Fires when [`stop_all`](Self::stop_all) stops the session's runs, so
     /// that a question before a run that waits is withdrawn with them.
@@ -189,6 +193,7 @@ impl WorkflowRuntime {
         Arc::new(WorkflowRuntime {
             parent,
             runs: Mutex::new(Vec::new()),
+            forgotten: Mutex::new(Vec::new()),
             next_id: AtomicU64::new(1),
             stopped: Mutex::new(CancellationToken::new()),
         })
@@ -248,6 +253,16 @@ impl WorkflowRuntime {
             .iter()
             .find(|run| run.run_id == run_id)
             .cloned()
+    }
+
+    /// Whether this process has had the run `run_id`, also one the session
+    /// forgot when it moved to another conversation.
+    pub(crate) fn has_had(&self, run_id: &str) -> bool {
+        self.find(run_id).is_some()
+            || self
+                .forgotten
+                .lock()
+                .is_ok_and(|forgotten| forgotten.iter().any(|id| id == run_id))
     }
 
     /// The finished agent calls of the run `run_id`, for a run that resumes
@@ -553,10 +568,15 @@ impl WorkflowRuntime {
     /// Forget every run, for a session that moves to another conversation:
     /// the runs are that conversation's, which stores their ends, and the
     /// one the session moves to lists none of them and hears of none of
-    /// their ends ([`WorkflowRuntime::emit_outcome`]).
+    /// their ends ([`WorkflowRuntime::emit_outcome`]). Their ids stay, so a
+    /// run still stopping is not taken for one cut off when the session
+    /// comes back to that conversation ([`WorkflowRuntime::has_had`]).
     pub(crate) fn forget_runs(&self) {
         if let Ok(mut runs) = self.runs.lock() {
-            runs.clear();
+            let ids = runs.drain(..).map(|run| run.run_id.clone());
+            if let Ok(mut forgotten) = self.forgotten.lock() {
+                forgotten.extend(ids);
+            }
         }
     }
 

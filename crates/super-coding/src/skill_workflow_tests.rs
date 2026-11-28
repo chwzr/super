@@ -822,6 +822,54 @@ return 'done'\n";
     );
 }
 
+/// A session that moves back to the conversation a run started in while the
+/// run still stops does not take the run for one the end of its process cut
+/// off: its end is stored once, and nothing is announced.
+#[tokio::test]
+async fn a_run_still_stopping_when_the_session_moves_back_is_not_announced_as_cut_off() {
+    let script = "export const meta = { name: 'back-wf', description: 'Back' }\n\
+await agent('slow agent')\n\
+return 'done'\n";
+    let fixture = fixture(vec![
+        (
+            "main",
+            vec![
+                Some(tool_call("w1", "Workflow", json!({"script": script}))),
+                Some(text("started it")),
+            ],
+        ),
+        ("slow agent", vec![None]),
+    ])
+    .quiet();
+    let session = fixture.session.clone();
+    session.prompt(vec![AgentMessage::user("main")]).await;
+    let run = fixture.latest_run();
+    let seen = fixture.seen.clone();
+    eventually("the agent asks", || seen.count("slow agent") == 1).await;
+    let left = fixture.session_file();
+    let mut other =
+        SessionManager::create(fixture.folder(), Some(fixture.folder().join("other"))).unwrap();
+    other.append_message(AgentMessage::user("other")).unwrap();
+    session.replace_manager(other);
+    // Back before the stopped run could store its end.
+    session.replace_manager(SessionManager::open(&left).unwrap());
+    assert!(!session.has_queued_entries());
+    eventually("the run ends", || run.snapshot().status.is_finished()).await;
+    eventually("its end is stored", || run_states(&left).len() >= 2).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    let states: Vec<Value> = run_states(&left)
+        .into_iter()
+        .map(|state| state["status"].clone())
+        .collect();
+    assert_eq!(states, [json!("running"), json!("stopped")]);
+    assert!(
+        run_states(&left)
+            .iter()
+            .all(|state| state["cutOff"].is_null())
+    );
+    assert!(!session.has_queued_entries());
+}
+
 #[tokio::test]
 async fn a_workflow_is_stopped_by_the_name_its_call_gave_it() {
     let fixture = fixture(vec![

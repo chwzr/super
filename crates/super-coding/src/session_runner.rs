@@ -1308,7 +1308,7 @@ impl AgentSession {
         let known = |run_id: &str| {
             runtime
                 .as_ref()
-                .is_some_and(|runtime| runtime.find(run_id).is_some())
+                .is_some_and(|runtime| runtime.has_had(run_id))
         };
         let notices = crate::workflows::cut_off_runs(&mut self.manager.lock().unwrap(), known);
         for notice in notices {
