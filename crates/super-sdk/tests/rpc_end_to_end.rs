@@ -239,6 +239,39 @@ async fn a_tool_call_reaches_the_client_and_the_filesystem() {
     assert_eq!(response["data"]["text"], "Wrote it.");
 }
 
+// On several threads, as `super --mode rpc` runs it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_answer_to_abort_comes_after_the_events_of_the_turn_it_ended() {
+    let script = MockScript {
+        turns: vec![vec![MockTurn::ToolCall {
+            id: "call_1".into(),
+            name: "Bash".into(),
+            arguments: json!({"command": "sleep 20; echo LONG-DONE"}),
+        }]],
+    };
+    let mut harness = Harness::start(script).await;
+    harness
+        .send(json!({"type": "prompt", "message": "go"}))
+        .await;
+    harness
+        .read_until(|value| value["type"] == "tool_execution_start")
+        .await;
+    harness.send(json!({"id": "a", "type": "abort"})).await;
+    let lines = harness
+        .read_until(|value| value["type"] == "response" && value["id"] == "a")
+        .await;
+    let kinds: Vec<&str> = lines
+        .iter()
+        .filter_map(|value| value["type"].as_str())
+        .collect();
+    for kind in ["tool_execution_end", "agent_end", "agent_settled"] {
+        assert!(
+            kinds.contains(&kind),
+            "no {kind} before the answer: {kinds:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn direct_bash_updates_carry_the_request_id() {
     let mut harness = Harness::start(MockScript::text("hi")).await;

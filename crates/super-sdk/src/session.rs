@@ -777,10 +777,10 @@ impl Session {
                 if claimed {
                     session.running.store(false, Ordering::SeqCst);
                 }
-                drop(guard);
                 if ran {
                     session.emit(agent_settled());
                 }
+                drop(guard);
             });
         })));
     }
@@ -972,8 +972,9 @@ impl Session {
         let mode = self.inner.prompt_mode_for(&args.message);
         self.inner.prompt_with_mode(vec![message], mode).await;
         self.running.store(false, Ordering::SeqCst);
-        drop(guard);
+        // Before the lock goes, so that `wait_idle` returns after it.
         self.emit(agent_settled());
+        drop(guard);
     }
 
     /// Queue a message for delivery after the current turn's tool calls.

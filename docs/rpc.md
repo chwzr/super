@@ -68,7 +68,8 @@ All payload fields use camelCase.
 - `{"type":"prompt","message":"...","images":[],"streamingBehavior":"steer"}`: accept a prompt. `streamingBehavior` is optional only while idle. Use `steer` or `followUp` while busy.
 - `{"type":"steer","message":"...","images":[]}`: deliver after current-turn tools.
 - `{"type":"follow_up","message":"...","images":[]}`: deliver once the agent stops.
-- `{"type":"abort"}`: cancel the turn and respond once idle. Unless the
+- `{"type":"abort"}`: cancel the turn and respond once idle, after the
+  turn's events and its `agent_settled`. Unless the
   client said in `initialize` that it shows a stop control for each
   background task, `abort` also stops the background tasks (see
   [Background tasks](#background-tasks)).

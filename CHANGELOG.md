@@ -654,6 +654,9 @@
   request. On Linux and Windows the request for the next step could go out
   before the provider saw the abort, so a switch of conversation or an
   interrupt cost one more request, whose answer was thrown away.
+- The RPC answer to `abort` comes after the events of the turn it ended,
+  `agent_settled` last. It could come before them, while the aborted tool
+  still showed as running.
 - On Windows a session whose folder is written as a canonical path
   (`\\?\C:\…`, as `EnterWorktree` with `path` writes it) is stored, and
   `Bash` and `Monitor` with Git Bash run in that folder. The session could
