@@ -3,8 +3,11 @@
 //! `ListAgents` lists the agents of the session. `TaskStop` stops a
 //! background agent like any other background task.
 //!
-//! The session's `enableForkSubagents` setting decides whether `Agent`
-//! tells the model of the type `fork` (`super::texts`).
+//! Two settings of the session decide which texts the tools show the model
+//! (`super::texts`): `enableForkSubagents` whether `Agent` tells of the
+//! type `fork`, and `enableAgentTeams` whether `SendMessage` and
+//! `ListAgents` tell of teammates and other sessions and `SendMessage` has
+//! `notify_when_idle`.
 
 use super::registry::{AgentRequest, Delivery, Isolation, Started};
 use super::texts;
@@ -15,7 +18,7 @@ use anyhow::Context as _;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::{Arc, Weak};
-use super_agent::placeholder::{tool_description, tool_parameter};
+use super_agent::placeholder::tool_parameter;
 use super_agent::tools::arguments::{boolean, drop_nulls};
 use super_agent::{AgentTool, ExecutionMode, ToolResult, ToolUpdateSink};
 use super_ai::ContentBlock;
@@ -249,6 +252,13 @@ pub struct SendMessageTool {
     session: Weak<AgentSession>,
 }
 
+impl SendMessageTool {
+    /// Whether the session tells its model of teammates and other sessions.
+    fn agent_teams(&self) -> bool {
+        switched_on(&self.session, AgentSession::agent_teams_enabled)
+    }
+}
+
 #[derive(Deserialize)]
 struct SendArgs {
     to: String,
@@ -278,25 +288,31 @@ impl AgentTool for SendMessageTool {
     }
 
     fn description(&self) -> String {
-        tool_description("SendMessage")
+        texts::send_message_description(self.agent_teams())
     }
 
+    /// `notify_when_idle` is a parameter only while the session tells of
+    /// other sessions: it asks for a notice from one.
     fn parameters(&self) -> Value {
-        let p = |name, schema| described(schema, tool_parameter("SendMessage", name));
+        let agent_teams = self.agent_teams();
+        let p = |name, schema| described(schema, texts::send_message_parameter(name, agent_teams));
+        let mut properties = json!({
+            "to": p("to", json!({
+                "type": "string",
+                "allOf": [
+                    {"pattern": "^[^\\n\\r]*$"},
+                    {"pattern": "^[\\s\\S]{0,300}$"},
+                ],
+            })),
+            "summary": p("summary", json!({"type": "string", "maxLength": 200})),
+            "message": p("message", json!({"type": "string", "default": ""})),
+        });
+        if agent_teams {
+            properties["notify_when_idle"] = p("notify_when_idle", json!({"type": "boolean"}));
+        }
         json!({
             "type": "object",
-            "properties": {
-                "to": p("to", json!({
-                    "type": "string",
-                    "allOf": [
-                        {"pattern": "^[^\\n\\r]*$"},
-                        {"pattern": "^[\\s\\S]{0,300}$"},
-                    ],
-                })),
-                "summary": p("summary", json!({"type": "string", "maxLength": 200})),
-                "message": p("message", json!({"type": "string", "default": ""})),
-                "notify_when_idle": p("notify_when_idle", json!({"type": "boolean"})),
-            },
+            "properties": properties,
             "required": ["to", "message"],
             "additionalProperties": false,
         })
@@ -404,7 +420,10 @@ impl AgentTool for ListAgentsTool {
     }
 
     fn description(&self) -> String {
-        tool_description("ListAgents")
+        texts::list_agents_description(switched_on(
+            &self.session,
+            AgentSession::agent_teams_enabled,
+        ))
     }
 
     fn parameters(&self) -> Value {

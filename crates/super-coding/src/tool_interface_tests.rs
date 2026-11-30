@@ -56,8 +56,10 @@ fn main_session() -> (tempfile::TempDir, Arc<AgentSession>) {
     let mut settings = settings();
     settings.mode = Mode::Advanced;
     settings.workflows.enabled = true;
-    // Each slot is shown as it is while forks are on.
+    // The interface holds every parameter, and each slot is shown as it is,
+    // while forks and agent teams are on.
     settings.enable_fork_subagents = true;
+    settings.enable_agent_teams = true;
     let session = AgentSession::new(
         manager,
         core_tools(directory.path()),
@@ -88,6 +90,51 @@ async fn every_tool_has_its_interface_and_placeholder_descriptions() {
         let mut schema = tool.parameters();
         without_descriptions(name, "", &mut schema);
         assert_eq!(schema, interfaces[name], "the schema of {name}");
+    }
+}
+
+/// As the settings are until they say otherwise, forks and agent teams are
+/// off: the same tools, `SendMessage` without `notify_when_idle`, and
+/// descriptions that differ from the slots only where the two settings
+/// choose them (`crate::agents::texts`).
+#[tokio::test]
+async fn without_forks_and_agent_teams_the_interface_lacks_only_notify_when_idle() {
+    let (_directory, session) = main_session();
+    let mut defaults = session.settings();
+    defaults.enable_fork_subagents = false;
+    defaults.enable_agent_teams = false;
+    session.update_settings(defaults);
+    let mut interfaces = interfaces();
+    let removed = interfaces["SendMessage"]["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("notify_when_idle");
+    assert!(removed.is_some());
+    let tools = session.offered_tools();
+    assert_eq!(tools.len(), interfaces.len());
+    for tool in &tools {
+        let name = tool.name();
+        let mut schema = tool.parameters();
+        strip_descriptions(&mut schema);
+        assert_eq!(schema, interfaces[name], "the schema of {name}");
+        if !matches!(name, "Agent" | "SendMessage" | "ListAgents") {
+            assert_eq!(tool.description(), tool_description(name), "{name}");
+            let mut schema = tool.parameters();
+            without_descriptions(name, "", &mut schema);
+        }
+    }
+}
+
+/// Removes every parameter description from `schema`.
+fn strip_descriptions(schema: &mut Value) {
+    let Value::Object(object) = schema else {
+        return;
+    };
+    object.remove("description");
+    if let Some(Value::Object(properties)) = object.get_mut("properties") {
+        for property in properties.values_mut() {
+            strip_descriptions(property);
+        }
     }
 }
 

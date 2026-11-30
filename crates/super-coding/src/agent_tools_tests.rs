@@ -249,6 +249,14 @@ fn with_forks() -> Settings {
     }
 }
 
+/// [`settings`] with agent teams switched on.
+fn with_agent_teams() -> Settings {
+    Settings {
+        enable_agent_teams: true,
+        ..settings()
+    }
+}
+
 fn fixture_on(
     settings: Settings,
     tools: impl FnOnce(&Path) -> Vec<DynTool>,
@@ -1780,8 +1788,12 @@ fn parameter_names(tool: &DynTool) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn with_forks_the_agent_tools_have_the_whole_interface_and_their_slots() {
-    let (_fixture, tools) = agent_tools_on(with_forks());
+async fn with_forks_and_agent_teams_the_agent_tools_have_the_whole_interface_and_their_slots() {
+    let (_fixture, tools) = agent_tools_on(Settings {
+        enable_fork_subagents: true,
+        enable_agent_teams: true,
+        ..settings()
+    });
     let expected = [
         (
             "Agent",
@@ -1821,14 +1833,16 @@ async fn with_forks_the_agent_tools_have_the_whole_interface_and_their_slots() {
     assert_fixed_schema_parts(&tools);
 }
 
-/// As the settings are until they say otherwise, `Agent` shows the texts
-/// for a session without the type `fork`. Tools whose session has ended
-/// show the same.
+/// As the settings are until they say otherwise, the tools show the texts
+/// for a session without the type `fork` that reaches only its own agents,
+/// and `SendMessage` has no `notify_when_idle`. Tools whose session has
+/// ended show the same.
 #[tokio::test]
-async fn without_forks_the_agent_tool_shows_the_texts_for_that() {
+async fn without_forks_and_agent_teams_the_agent_tools_show_the_texts_for_that() {
     let (fixture, tools) = agent_tools_on(settings());
+    let own = |key: &str| prompt_todo(&format!("{key}.own_agents"));
     for tools in [&tools, &agent_tools(std::sync::Weak::new())] {
-        let agent = &tools[0];
+        let (agent, send, list) = (&tools[0], &tools[1], &tools[2]);
         // `Agent` leaves `fork` out.
         assert_eq!(agent.description(), texts::agent_description(false));
         let schema = agent.parameters();
@@ -1847,23 +1861,57 @@ async fn without_forks_the_agent_tool_shows_the_texts_for_that() {
                 "{name}"
             );
         }
+        // `SendMessage` and `ListAgents` have the texts of their own slots.
+        assert_eq!(send.description(), own("SendMessage.description"));
+        assert_eq!(parameter_names(send), ["message", "summary", "to"]);
+        let schema = send.parameters();
+        for name in ["to", "summary", "message"] {
+            assert_eq!(
+                schema["properties"][name]["description"],
+                own(&format!("SendMessage.param.{name}")),
+                "{name}"
+            );
+        }
+        assert_eq!(list.description(), own("ListAgents.description"));
+        assert_eq!(parameter_names(list), ["channel", "cursor", "q"]);
+        let schema = list.parameters();
+        for name in ["channel", "q", "cursor"] {
+            assert_eq!(
+                schema["properties"][name]["description"],
+                prompt_todo(&format!("ListAgents.param.{name}"))
+            );
+        }
         assert_fixed_schema_parts(tools);
     }
 
-    // Switched on, the slots are shown as they are.
-    let agent = &tools[0];
+    // Each setting chooses its own texts and leaves the other's alone.
+    let (agent, send, list) = (&tools[0], &tools[1], &tools[2]);
     fixture.session.update_settings(with_forks());
     assert_eq!(agent.description(), prompt_todo("Agent.description"));
     assert_eq!(
         agent.parameters()["properties"]["model"]["description"],
         prompt_todo("Agent.param.model")
     );
+    assert_eq!(send.description(), own("SendMessage.description"));
+    assert_eq!(list.description(), own("ListAgents.description"));
+    fixture.session.update_settings(with_agent_teams());
+    assert_eq!(agent.description(), texts::agent_description(false));
+    assert_eq!(send.description(), prompt_todo("SendMessage.description"));
+    assert_eq!(
+        parameter_names(send),
+        ["message", "notify_when_idle", "summary", "to"]
+    );
+    assert_eq!(
+        send.parameters()["properties"]["to"]["description"],
+        prompt_todo("SendMessage.param.to")
+    );
+    assert_eq!(list.description(), prompt_todo("ListAgents.description"));
 }
 
-/// The texts reach the model with the next request after the setting
+/// The texts reach the model with the next request after a setting
 /// changed, and the list of agent types is said again with `fork` in it.
 #[tokio::test]
-async fn the_fork_setting_chooses_the_texts_and_the_types_the_model_gets() {
+async fn the_settings_choose_the_texts_and_the_types_the_model_gets() {
     let fixture = fixture(vec![(
         "main",
         vec![Some(text("one")), Some(text("two")), Some(text("three"))],
@@ -1889,15 +1937,44 @@ async fn the_fork_setting_chooses_the_texts_and_the_types_the_model_gets() {
             .description
             .contains(&prompt_todo("Agent.description.without_fork"))
     );
+    assert_eq!(
+        tool(&first, "SendMessage").description,
+        prompt_todo("SendMessage.description.own_agents")
+    );
+    assert!(
+        tool(&first, "SendMessage").parameters["properties"]
+            .get("notify_when_idle")
+            .is_none()
+    );
+    assert_eq!(
+        tool(&first, "ListAgents").description,
+        prompt_todo("ListAgents.description.own_agents")
+    );
     assert!(!lists(&first).contains(fork_listed));
     assert_eq!(system_texts(&first.context).len(), 1);
 
-    session.update_settings(with_forks());
+    session.update_settings(Settings {
+        enable_fork_subagents: true,
+        enable_agent_teams: true,
+        ..settings()
+    });
     session.prompt(vec![AgentMessage::user("again")]).await;
     let second = fixture.seen.of("main").pop().unwrap();
     assert_eq!(
         tool(&second, "Agent").description,
         prompt_todo("Agent.description")
+    );
+    assert_eq!(
+        tool(&second, "SendMessage").description,
+        prompt_todo("SendMessage.description")
+    );
+    assert_eq!(
+        tool(&second, "SendMessage").parameters["properties"]["notify_when_idle"]["description"],
+        prompt_todo("SendMessage.param.notify_when_idle")
+    );
+    assert_eq!(
+        tool(&second, "ListAgents").description,
+        prompt_todo("ListAgents.description")
     );
     // The types changed, so the lists came again, now with `fork`.
     assert_eq!(system_texts(&second.context).len(), 2);

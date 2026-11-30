@@ -354,6 +354,12 @@ pub struct Settings {
     /// the agent types, a call that asks for it is refused, and the texts of
     /// the `Agent` tool leave it out.
     pub enable_fork_subagents: bool,
+    /// Tell the model of teammates and of messages to other sessions: the
+    /// long texts of `SendMessage` and `ListAgents`, and `notify_when_idle`
+    /// in `SendMessage`'s schema. While it is off, the texts are those for
+    /// a session that reaches only the agents it started. Only the user's
+    /// own settings file decides it.
+    pub enable_agent_teams: bool,
     pub workflows: WorkflowSettings,
     pub worktree: WorktreeSettings,
     pub steering_mode: QueueMode,
@@ -430,6 +436,10 @@ fn merged_settings(mut global: Value, project: Option<Value>) -> Settings {
         .get("voiceBackend")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    let agent_teams_enabled = global
+        .get("enableAgentTeams")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let cache_warming = global
         .get("cacheWarming")
         .cloned()
@@ -469,6 +479,9 @@ fn merged_settings(mut global: Value, project: Option<Value>) -> Settings {
     // Workflows spend the user's tokens many agents at a time, so the same rule
     // applies: only the user's own settings file decides whether they are on.
     settings.workflows.enabled = workflows_enabled;
+    // Which sessions a session's model is told it can reach is the user's
+    // choice too.
+    settings.enable_agent_teams = agent_teams_enabled;
     settings.cache_warming = cache_warming;
     settings.voice_backend = voice_backend;
     settings.mode = mode;
@@ -850,36 +863,47 @@ mod tests {
         let settings = Settings::default();
         assert_eq!(settings.subagent_model, None);
         assert!(!settings.enable_fork_subagents);
+        assert!(!settings.enable_agent_teams);
         let value = serde_json::to_value(&settings).unwrap();
         assert_eq!(value["subagentModel"], Value::Null);
         assert_eq!(value["enableForkSubagents"], false);
+        assert_eq!(value["enableAgentTeams"], false);
 
         let loaded: Settings = serde_json::from_value(json!({
             "subagentModel": "openai/gpt-test",
-            "enableForkSubagents": true
+            "enableForkSubagents": true,
+            "enableAgentTeams": true
         }))
         .unwrap();
         assert_eq!(loaded.subagent_model.as_deref(), Some("openai/gpt-test"));
         assert!(loaded.enable_fork_subagents);
+        assert!(loaded.enable_agent_teams);
         let saved = serde_json::to_value(&loaded).unwrap();
         assert_eq!(saved["subagentModel"], "openai/gpt-test");
         assert_eq!(saved["enableForkSubagents"], true);
+        assert_eq!(saved["enableAgentTeams"], true);
     }
 
     #[test]
-    fn a_project_may_choose_the_subagent_model_and_the_fork_type() {
+    fn a_project_may_choose_the_subagent_model_and_the_fork_type_but_not_agent_teams() {
         let settings = merged_settings(
             json!({"subagentModel": "mine"}),
-            Some(json!({"subagentModel": "theirs", "enableForkSubagents": true})),
+            Some(json!({
+                "subagentModel": "theirs",
+                "enableForkSubagents": true,
+                "enableAgentTeams": true
+            })),
         );
         assert_eq!(settings.subagent_model.as_deref(), Some("theirs"));
         assert!(settings.enable_fork_subagents);
+        assert!(!settings.enable_agent_teams);
 
         let settings = merged_settings(
-            json!({"subagentModel": "mine", "enableForkSubagents": true}),
-            Some(json!({"enableForkSubagents": false})),
+            json!({"subagentModel": "mine", "enableAgentTeams": true, "enableForkSubagents": true}),
+            Some(json!({"enableAgentTeams": false, "enableForkSubagents": false})),
         );
         assert_eq!(settings.subagent_model.as_deref(), Some("mine"));
+        assert!(settings.enable_agent_teams);
         assert!(!settings.enable_fork_subagents);
     }
 

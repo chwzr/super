@@ -1,12 +1,17 @@
 //! Which texts the agent tools show the model.
 //!
-//! The `enableForkSubagents` setting chooses, and the session that offers
-//! the tools says how it stands. While it is off, the texts of `Agent`
-//! leave the agent type `fork` out. In `Agent.description` the sentence on
-//! `subagent_type` gives way to the slot `Agent.description.without_fork`,
-//! and the line on forks and the bracket on a fork's context go. In
-//! `Agent.param.model` and `Agent.param.effort` the sentence on a fork
-//! goes. Everything else stays as the slot has it.
+//! Two settings choose, and the session that offers the tools says how they
+//! stand:
+//!
+//! - `enableForkSubagents`. While it is off, the texts of `Agent` leave the
+//!   agent type `fork` out. In `Agent.description` the sentence on
+//!   `subagent_type` gives way to the slot `Agent.description.without_fork`,
+//!   and the line on forks and the bracket on a fork's context go. In
+//!   `Agent.param.model` and `Agent.param.effort` the sentence on a fork
+//!   goes. Everything else stays as the slot has it.
+//! - `enableAgentTeams`. While it is off, `SendMessage` and `ListAgents`
+//!   show the texts for a session that reaches only the agents it started:
+//!   the slots whose keys end in `.own_agents`.
 //!
 //! The parts on `fork` are found by the words the slots have for them today
 //! (the constants below, which are search keys and never sent by
@@ -36,6 +41,10 @@ const FORK_PARAMETER_SENTENCE: &str = "Ignored for subagent_type: \"fork\"";
 /// without `fork`.
 const WITHOUT_FORK: &str = "Agent.description.without_fork";
 
+/// What the key of a slot for a session that reaches only its own agents
+/// ends in.
+const OWN_AGENTS: &str = "own_agents";
+
 /// The description of `Agent`: its slot, without `fork` unless the session
 /// offers that type.
 pub(crate) fn agent_description(fork_offered: bool) -> String {
@@ -63,6 +72,37 @@ pub(crate) fn agent_parameter(name: &str, fork_offered: bool) -> String {
         return text;
     }
     without_sentence(&text, FORK_PARAMETER_SENTENCE)
+}
+
+/// The description of `SendMessage`: the long text while agent teams are
+/// on, else the one for a session that reaches only its own agents.
+pub(crate) fn send_message_description(agent_teams: bool) -> String {
+    if agent_teams {
+        tool_description("SendMessage")
+    } else {
+        prompt_todo(&format!("SendMessage.description.{OWN_AGENTS}"))
+    }
+}
+
+/// The description of the parameter `name` of `SendMessage`. `to`,
+/// `summary` and `message` have a text of their own for a session that
+/// reaches only its own agents.
+pub(crate) fn send_message_parameter(name: &str, agent_teams: bool) -> String {
+    if agent_teams || !matches!(name, "to" | "summary" | "message") {
+        tool_parameter("SendMessage", name)
+    } else {
+        tool_parameter("SendMessage", &format!("{name}.{OWN_AGENTS}"))
+    }
+}
+
+/// The description of `ListAgents`: the long text while agent teams are on,
+/// else the one for a session that reaches only its own agents.
+pub(crate) fn list_agents_description(agent_teams: bool) -> String {
+    if agent_teams {
+        tool_description("ListAgents")
+    } else {
+        prompt_todo(&format!("ListAgents.description.{OWN_AGENTS}"))
+    }
 }
 
 /// Where the sentence that starts at `from` ends: after the first `.`, `!`
@@ -173,11 +213,43 @@ mod tests {
     }
 
     #[test]
-    fn with_fork_the_slots_are_shown_as_they_are() {
+    fn with_fork_and_agent_teams_the_slots_are_shown_as_they_are() {
         assert_eq!(agent_description(true), tool_description("Agent"));
         for name in ["description", "prompt", "model", "effort", "isolation"] {
             assert_eq!(agent_parameter(name, true), tool_parameter("Agent", name));
         }
+        assert_eq!(
+            send_message_description(true),
+            tool_description("SendMessage")
+        );
+        for name in ["to", "summary", "message", "notify_when_idle"] {
+            assert_eq!(
+                send_message_parameter(name, true),
+                tool_parameter("SendMessage", name)
+            );
+        }
+        assert_eq!(
+            list_agents_description(true),
+            tool_description("ListAgents")
+        );
+    }
+
+    #[test]
+    fn without_agent_teams_the_slots_for_a_sessions_own_agents_are_shown() {
+        assert_eq!(
+            send_message_description(false),
+            prompt_todo("SendMessage.description.own_agents")
+        );
+        for name in ["to", "summary", "message"] {
+            assert_eq!(
+                send_message_parameter(name, false),
+                prompt_todo(&format!("SendMessage.param.{name}.own_agents"))
+            );
+        }
+        assert_eq!(
+            list_agents_description(false),
+            prompt_todo("ListAgents.description.own_agents")
+        );
     }
 
     /// The texts of `Agent` as the slots have them today hold the parts on

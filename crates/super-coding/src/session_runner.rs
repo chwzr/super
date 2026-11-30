@@ -1044,6 +1044,14 @@ impl AgentSession {
             .map(str::to_string)
     }
 
+    /// Whether the model is told of teammates and of messages to other
+    /// sessions: the `enableAgentTeams` setting. It chooses the texts and
+    /// the schemas of the agent tools (`crate::agents::texts`); while it
+    /// is off they are those of a session that reaches only its own agents.
+    pub fn agent_teams_enabled(&self) -> bool {
+        self.settings.lock().unwrap().enable_agent_teams
+    }
+
     /// Dynamic workflows are built on child agents, so they need subagents on
     /// as well as their own setting.
     pub fn workflows_enabled(&self) -> bool {

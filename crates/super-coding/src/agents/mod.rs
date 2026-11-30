@@ -8,8 +8,8 @@
 //!   background run is a background task with the agent's id, announced
 //!   with a notice when it ends.
 //! - [`tools`]: the three tools.
-//! - `texts`: which texts the tools show the model, by the setting
-//!   `enableForkSubagents`.
+//! - `texts`: which texts the tools show the model, by the settings
+//!   `enableForkSubagents` and `enableAgentTeams`.
 //!
 //! The tools need the advanced mode and the Subagents switch. Workflows and
 //! loops run their children on the same engine
