@@ -749,6 +749,8 @@ async fn each_agent_type_gets_its_tools() {
 
 #[tokio::test]
 async fn a_fork_starts_with_an_exact_copy_of_the_conversation_on_the_parent_model() {
+    // The call names a model and an effort, and a fork ignores both: these
+    // name nothing, and no error says so.
     let fixture = fixture(vec![
         (
             "main",
@@ -757,12 +759,12 @@ async fn a_fork_starts_with_an_exact_copy_of_the_conversation_on_the_parent_mode
                 Some(tool_call(
                     "call_fork",
                     "Agent",
-                    json!({"description": "Try it", "prompt": "fork task", "subagent_type": "fork", "run_in_background": false}),
+                    json!({"description": "Try it", "prompt": "fork task", "subagent_type": "fork", "model": "no-such-model-xyz", "effort": "turbo", "run_in_background": false}),
                 )),
                 Some(text("done")),
             ],
         ),
-        ("fork", vec![Some(text("fork report"))]),
+        ("fork", vec![Some(text("fork report")), Some(text("again"))]),
     ]);
     let session = fixture.session.clone();
     session.prompt(vec![AgentMessage::user("main")]).await;
@@ -814,28 +816,42 @@ async fn a_fork_starts_with_an_exact_copy_of_the_conversation_on_the_parent_mode
         format!("{}\nfork task", prompt_todo("AgentType.fork.instructions"))
     );
     let main = fixture.seen.of("main");
-    assert_eq!(texts(&last_tool_result(&main[2].context))[0], "fork report");
-    assert_eq!(fixture.registry().list()[0].agent_type, "fork");
+    let result = last_tool_result(&main[2].context);
+    assert!(!result.is_error, "{:?}", texts(&result));
+    assert_eq!(texts(&result)[0], "fork report");
+    let agent = fixture.registry().list()[0].clone();
+    assert_eq!(agent.agent_type, "fork");
 
-    // A fork runs on the parent's model and effort, whatever the call says.
-    let refused = fixture
+    // A fork runs on the parent's model and effort, whatever the call says:
+    // a model and an effort another agent would run on are ignored too.
+    let thinking = thinking_model();
+    let effort = thinking
+        .supported_thinking_levels()
+        .into_iter()
+        .find(|level| *level != ThinkingLevel::Off)
+        .unwrap();
+    fixture
         .registry()
         .start(
             AgentRequest {
                 agent_type: Some("fork".into()),
-                model: Some("scripted".into()),
+                model: Some(format!("{}/{}", thinking.provider, thinking.id)),
+                effort: Some(effort.as_str().into()),
                 ..request("Try", "fork task", false)
             },
             "call",
             CancellationToken::new(),
         )
         .await
-        .err()
         .unwrap();
-    assert_eq!(
-        refused.to_string(),
-        "A fork runs on the parent's model and effort; leave out model and effort."
-    );
+    let forks = fixture.seen.of("fork");
+    assert_eq!(forks.len(), 2);
+    assert_eq!(forks[1].model, "scripted");
+    for agent in fixture.registry().list() {
+        let fork = fixture.registry().session_of(&agent.id).unwrap();
+        assert_eq!(fork.model().id, "scripted");
+        assert_eq!(fork.thinking_level(), ThinkingLevel::Off);
+    }
 }
 
 /// A built-in model that thinks at some levels and not at `max`.

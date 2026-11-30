@@ -1190,18 +1190,14 @@ fn find_type<'a>(types: &'a [AgentType], name: Option<&str>) -> anyhow::Result<&
 }
 
 /// The model and thinking level the agent runs on: the call's, else its
-/// type's, else the parent's. A fork always runs on the parent's.
+/// type's, else the parent's. A fork always runs on the parent's, whatever
+/// its call says.
 fn choose_model(
     owner: &AgentSession,
     agent_type: &AgentType,
     request: &AgentRequest,
 ) -> anyhow::Result<(Model, ThinkingLevel)> {
     if agent_type.is_fork() {
-        if request.model.is_some() || request.effort.is_some() {
-            anyhow::bail!(
-                "A fork runs on the parent's model and effort; leave out model and effort."
-            );
-        }
         return Ok((owner.model(), owner.thinking_level()));
     }
     let pattern = request
