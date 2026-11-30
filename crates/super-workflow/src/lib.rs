@@ -61,7 +61,8 @@ pub use crate::diagnostic::Diagnostic;
 pub use crate::interp::RunError;
 pub use crate::progress::{AgentSnapshot, AgentStatus, PhaseSnapshot, RunSnapshot, RunStatus};
 pub use crate::runner::{
-    AgentId, AgentOutcome, AgentRequest, AgentRunner, Journal, JournalChange, Limits,
+    AgentId, AgentOutcome, AgentRequest, AgentRunner, CallKey, CallState, Journal, JournalChange,
+    Limits,
 };
 pub use crate::script::{Meta, Script};
 pub use crate::workflow::Workflow;

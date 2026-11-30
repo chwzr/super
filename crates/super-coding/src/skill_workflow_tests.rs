@@ -1584,7 +1584,7 @@ async fn a_saved_script_runs_again_from_its_path_and_a_resumed_run_replays_finis
     assert_eq!(
         texts(&result),
         [format!(
-            "Workflow steps runs in the background as task {}. Its script is saved at {}. It reuses the finished agent calls of run {} up to the first one whose prompt changed.",
+            "Workflow steps runs in the background as task {}. Its script is saved at {}. It reuses the finished agent calls of run {} up to the first call that failed or is no longer the same.",
             second.run_id,
             second.script_path.as_ref().unwrap().display(),
             first.run_id
@@ -1717,13 +1717,27 @@ async fn a_run_cut_off_by_the_end_of_its_process_is_announced_once_and_resumes_f
         fixture.seen.count("step three") == 1
     })
     .await;
-    // Each finished call is on disk as soon as it finished.
+    // Each call is on disk as soon as it started and again as soon as it
+    // finished; the third is known as started only.
     let file = fixture.session_file();
     let journal = workflows_dir(&file).join(format!("{}.journal.jsonl", run.run_id));
     let written = std::fs::read_to_string(&journal).unwrap();
-    let lines: Vec<&str> = written.lines().collect();
-    assert_eq!(lines.len(), 3, "{written}");
-    assert!(lines[1].contains("step one") && lines[2].contains("step two"));
+    let lines: Vec<Value> = written
+        .lines()
+        .skip(1)
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            json!({"index": 0, "prompt": "step one", "state": "started"}),
+            json!({"index": 0, "prompt": "step one", "result": "one"}),
+            json!({"index": 1, "prompt": "step two", "state": "started"}),
+            json!({"index": 1, "prompt": "step two", "result": "two"}),
+            json!({"index": 2, "prompt": "step three", "state": "started"}),
+        ],
+        "{written}"
+    );
     assert_eq!(run_states(&file).last().unwrap()["status"], "running");
 
     // The process ends: its host closes the session, which stops the run.
@@ -1814,6 +1828,179 @@ async fn a_run_cut_off_by_the_end_of_its_process_is_announced_once_and_resumes_f
     assert!(notice.contains("<result>one + two + three\n\n"), "{notice}");
     let states = run_states(&file);
     assert_eq!(states.last().unwrap()["status"], "completed");
+}
+
+/// An agent's answer that is an error of its provider.
+fn provider_error(error: &str) -> AssistantMessage {
+    let mut message = AssistantMessage::empty("openai-responses", "scripted", "scripted");
+    message.stop_reason = super_ai::StopReason::Error;
+    message.error_message = Some(error.to_string());
+    message
+}
+
+/// The calls of the journal of the run `run_id`, as its file has them.
+fn journal_lines(fixture: &Fixture, run_id: &str) -> Vec<Value> {
+    let path = workflows_dir(&fixture.session_file()).join(format!("{run_id}.journal.jsonl"));
+    std::fs::read_to_string(path)
+        .unwrap()
+        .lines()
+        .skip(1)
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+/// A call a usage limit refused is not a failed call: resumed, it runs
+/// again and the call that finished after it is reused. A call that failed
+/// ends the reuse, so the call after it runs again too.
+#[tokio::test]
+async fn a_resumed_run_tells_a_call_a_usage_limit_refused_from_one_that_failed() {
+    for (error, state, again) in [
+        (
+            r#"HTTP 429 Too Many Requests: {"error":{"type":"usage_limit_reached"}}"#,
+            "started",
+            vec!["step two"],
+        ),
+        (
+            "the model does not know this tool",
+            "failed",
+            vec!["step two", "step three"],
+        ),
+    ] {
+        let mut fixture = fixture(Vec::new());
+        fixture.answer(vec![
+            ("main", workflow_calls("w1", json!({"script": THREE_STEPS}))),
+            ("step one", vec![Some(text("one"))]),
+            ("step two", vec![Some(provider_error(error))]),
+            ("step three", vec![Some(text("three"))]),
+        ]);
+        let notice = fixture.workflow_turn("main").await;
+        // The script went on with null for the second call.
+        assert!(notice.contains("<result>one +  + three\n\n"), "{notice}");
+        let first = fixture.latest_run();
+        assert_eq!(
+            journal_lines(&fixture, &first.run_id),
+            [
+                json!({"index": 0, "prompt": "step one", "result": "one"}),
+                json!({"index": 1, "prompt": "step two", "state": state}),
+                json!({"index": 2, "prompt": "step three", "result": "three"}),
+            ],
+            "{error}"
+        );
+
+        fixture.answer(vec![
+            (
+                "main",
+                workflow_calls(
+                    "w2",
+                    json!({
+                        "scriptPath": first.script_path.as_ref().unwrap(),
+                        "resumeFromRunId": first.run_id,
+                    }),
+                ),
+            ),
+            ("step two", vec![Some(text("two"))]),
+            ("step three", vec![Some(text("three again"))]),
+        ]);
+        let notice = fixture.workflow_turn("again").await;
+        let ran: Vec<&str> = ["step one", "step two", "step three"]
+            .into_iter()
+            .filter(|lane| fixture.seen.count(lane) > 0)
+            .collect();
+        assert_eq!(ran, again, "{error}");
+        let third = if again.len() == 2 {
+            "three again"
+        } else {
+            "three"
+        };
+        assert!(
+            notice.contains(&format!("<result>one + two + {third}\n\n")),
+            "{notice}"
+        );
+    }
+}
+
+/// A call is the same call only with the same schema, model and effort.
+#[tokio::test]
+async fn a_resumed_run_runs_a_call_again_when_an_option_that_changes_its_answer_changed() {
+    let models: Vec<String> = Registry::from_builtin()
+        .all()
+        .iter()
+        .take(2)
+        .map(|known| format!("{}/{}", known.provider, known.id))
+        .collect();
+    let listed = |label: &str, model: &str| {
+        format!(
+            "export const meta = {{ name: 'listed', description: 'List, then check' }}\n\
+             const found = await agent('list the files', {{label: '{label}', model: '{model}'}})\n\
+             const checked = await agent('check them')\n\
+             return `${{found}}, ${{checked}}`\n"
+        )
+    };
+    let mut fixture = fixture(Vec::new());
+    fixture.answer(vec![
+        (
+            "main",
+            workflow_calls("w1", json!({"script": listed("list", &models[0])})),
+        ),
+        ("list the files", vec![Some(text("one file"))]),
+        ("check them", vec![Some(text("fine"))]),
+    ]);
+    let notice = fixture.workflow_turn("main").await;
+    assert!(notice.contains("<result>one file, fine\n\n"), "{notice}");
+    let first = fixture.latest_run();
+    // The journal keeps the model with the call.
+    assert_eq!(
+        journal_lines(&fixture, &first.run_id)[0],
+        json!({
+            "index": 0,
+            "prompt": "list the files",
+            "model": models[0],
+            "result": "one file",
+        })
+    );
+
+    // Another label is the same call: nothing runs again.
+    std::fs::write(
+        fixture.folder().join("relabelled.js"),
+        listed("files", &models[0]),
+    )
+    .unwrap();
+    fixture.answer(vec![(
+        "main",
+        workflow_calls(
+            "w2",
+            json!({"scriptPath": "relabelled.js", "resumeFromRunId": first.run_id}),
+        ),
+    )]);
+    let notice = fixture.workflow_turn("again").await;
+    assert_eq!(fixture.seen.count("list the files"), 0);
+    assert_eq!(fixture.seen.count("check them"), 0);
+    assert!(notice.contains("<result>one file, fine\n\n"), "{notice}");
+
+    // Another model is another call: it runs again, and the call after it.
+    std::fs::write(
+        fixture.folder().join("other-model.js"),
+        listed("list", &models[1]),
+    )
+    .unwrap();
+    fixture.answer(vec![
+        (
+            "main",
+            workflow_calls(
+                "w3",
+                json!({"scriptPath": "other-model.js", "resumeFromRunId": first.run_id}),
+            ),
+        ),
+        ("list the files", vec![Some(text("two files"))]),
+        ("check them", vec![Some(text("fine again"))]),
+    ]);
+    let notice = fixture.workflow_turn("again").await;
+    assert_eq!(fixture.seen.count("list the files"), 1);
+    assert_eq!(fixture.seen.count("check them"), 1);
+    assert!(
+        notice.contains("<result>two files, fine again\n\n"),
+        "{notice}"
+    );
 }
 
 #[tokio::test]

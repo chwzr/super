@@ -7,7 +7,7 @@
 use super::{DETERMINISM_MESSAGE, Interp, RunError, to_number};
 use crate::ast::Pos;
 use crate::progress::AgentStatus;
-use crate::runner::{AgentId, AgentOutcome, AgentRequest, JournalChange};
+use crate::runner::{AgentId, AgentOutcome, AgentRequest, CallKey, JournalChange, Replay};
 use crate::value::{Builtin, Value, format_number};
 use futures::future::BoxFuture;
 use serde_json::Value as Json;
@@ -211,26 +211,41 @@ impl Interp {
             .clone()
             .unwrap_or_else(|| format!("{phase} {}", index + 1));
 
-        // A remembered result from an earlier run of the same script is reused,
-        // but only while this position's prompt still matches.
-        let remembered = self
+        // The answer an earlier run of the script got at this position is
+        // reused while the call is still the same one: its prompt and the
+        // options that change its answer.
+        let key = CallKey {
+            prompt: prompt.clone(),
+            schema: options.schema.clone(),
+            model: options.model.clone(),
+            effort: options.effort.clone(),
+        };
+        let replay = self
             .journal
             .lock()
-            .ok()
-            .and_then(|journal| journal.take_matching(index, &prompt));
-        if let Some(AgentOutcome::Done(value)) = remembered {
+            .map_or(Replay::Stale, |journal| journal.replay(index, &key));
+        if let Replay::Reuse(value) = replay {
             self.state.register_agent(index, label, prompt);
             self.state
                 .agent_finished(index, AgentStatus::Reused, Some(summarize(&value)), None, 0);
             return Ok(Value::from_json(&value));
         }
-        // Anything after a position that no longer matches is stale too.
-        if let Ok(mut journal) = self.journal.lock()
-            && journal.has_from(index)
-        {
-            journal.invalidate_from(index);
-            self.runner
-                .journal_changed(JournalChange::Invalidated { from: index });
+        if let Ok(mut journal) = self.journal.lock() {
+            // A call that only never finished runs again and keeps what
+            // finished after it. Any other call that is not reused ends the
+            // reuse: what the journal knows from here on is stale.
+            if replay == Replay::Stale {
+                if journal.has_from(index) {
+                    journal.invalidate_from(index);
+                    self.runner
+                        .journal_changed(JournalChange::Invalidated { from: index });
+                }
+                // From here the call is known as started, so that a run
+                // that stops before it ends can tell it from one that failed.
+                journal.record_started(index, key.clone());
+                self.runner
+                    .journal_changed(JournalChange::Started { index, key: &key });
+            }
         }
 
         let mut cancel = self.state.register_agent(index, label, prompt.clone());
@@ -294,21 +309,40 @@ impl Interp {
                     tokens,
                 );
                 if let Ok(mut journal) = self.journal.lock() {
-                    journal.record(index, &prompt, &outcome);
+                    journal.record_completed(index, key.clone(), value.clone());
                     self.runner.journal_changed(JournalChange::Completed {
                         index,
-                        prompt: &prompt,
+                        key: &key,
                         value,
                     });
                 }
                 Ok(Value::from_json(value))
             }
+            // The call stays as the journal has it since it started:
+            // unfinished.
             AgentOutcome::Stopped => {
                 self.state
                     .agent_finished(index, AgentStatus::Stopped, None, None, tokens);
                 Ok(Value::Null)
             }
             AgentOutcome::Failed(error) => {
+                self.state.agent_finished(
+                    index,
+                    AgentStatus::Failed,
+                    None,
+                    Some(error.clone()),
+                    tokens,
+                );
+                if let Ok(mut journal) = self.journal.lock() {
+                    journal.record_failed(index, key.clone());
+                    self.runner
+                        .journal_changed(JournalChange::Failed { index, key: &key });
+                }
+                Ok(Value::Null)
+            }
+            // For the script a refused call failed; the journal keeps it
+            // unfinished, so a resumed run only runs it again.
+            AgentOutcome::Refused(error) => {
                 self.state.agent_finished(
                     index,
                     AgentStatus::Failed,

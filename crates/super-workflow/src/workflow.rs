@@ -146,6 +146,10 @@ mod tests {
         calls: AtomicU32,
         /// Prompts that should fail rather than answer.
         fail_on: Vec<String>,
+        /// Prompts a usage limit refuses.
+        refuse_on: Vec<String>,
+        /// Prompts whose agent works until it is stopped.
+        hang_on: Vec<String>,
         /// What the journal told the host, in order.
         changes: Mutex<Vec<String>>,
     }
@@ -170,13 +174,21 @@ mod tests {
         async fn run_agent(
             &self,
             request: AgentRequest,
-            _cancel: CancellationToken,
+            cancel: CancellationToken,
         ) -> AgentOutcome {
             self.calls.fetch_add(1, Ordering::SeqCst);
             let prompt = request.prompt.clone();
             self.seen.lock().unwrap().push(request);
-            if self.fail_on.iter().any(|needle| prompt.contains(needle)) {
+            let named = |needles: &[String]| needles.iter().any(|needle| prompt.contains(needle));
+            if named(&self.fail_on) {
                 return AgentOutcome::Failed("the agent failed".into());
+            }
+            if named(&self.refuse_on) {
+                return AgentOutcome::Refused("the usage limit is reached".into());
+            }
+            if named(&self.hang_on) {
+                cancel.cancelled().await;
+                return AgentOutcome::Stopped;
             }
             AgentOutcome::Done(Json::String(format!("answer to {prompt}")))
         }
@@ -187,11 +199,15 @@ mod tests {
 
         fn journal_changed(&self, change: crate::JournalChange<'_>) {
             let line = match change {
-                crate::JournalChange::Completed {
-                    index,
-                    prompt,
-                    value,
-                } => format!("{index} {prompt} = {value}"),
+                crate::JournalChange::Started { index, key } => {
+                    format!("{index} {} started", key.prompt)
+                }
+                crate::JournalChange::Completed { index, key, value } => {
+                    format!("{index} {} = {value}", key.prompt)
+                }
+                crate::JournalChange::Failed { index, key } => {
+                    format!("{index} {} failed", key.prompt)
+                }
                 crate::JournalChange::Invalidated { from } => format!("from {from} forgotten"),
             };
             self.changes.lock().unwrap().push(line);
@@ -765,14 +781,17 @@ mod tests {
         assert_eq!(
             *runner.changes.lock().unwrap(),
             [
+                "0 one started",
                 "0 one = \"answer to one\"",
+                "1 two started",
                 "1 two = \"answer to two\"",
+                "2 three started",
                 "2 three = \"answer to three\"",
             ]
         );
 
         // A changed prompt forgets it and what follows, before the new
-        // answers come.
+        // calls start.
         let runner = FakeRunner::shared();
         let resumed = Workflow::with_journal(
             Script::parse(&source("two, revised")).unwrap(),
@@ -787,10 +806,213 @@ mod tests {
             *runner.changes.lock().unwrap(),
             [
                 "from 1 forgotten",
+                "1 two, revised started",
                 "1 two, revised = \"answer to two, revised\"",
+                "2 three started",
                 "2 three = \"answer to three\"",
             ]
         );
+    }
+
+    /// The three calls of the next tests, one after another.
+    fn three_steps(second: &str) -> String {
+        script(&format!(
+            "const a = await agent('one')\n\
+             const b = await agent('two'{second})\n\
+             const c = await agent('three')\n\
+             return [a, b, c]"
+        ))
+    }
+
+    /// Run `source` anew with `runner`, and return the run.
+    async fn first_run(source: &str, runner: Arc<FakeRunner>) -> Workflow {
+        let workflow = Workflow::new(
+            Script::parse(source).unwrap(),
+            Json::Null,
+            "/repo".into(),
+            runner,
+            Limits::default(),
+        );
+        workflow.run().await.unwrap();
+        workflow
+    }
+
+    /// Run `source` from `journal` with a runner that answers everything,
+    /// and return the prompts that ran again and what the host heard.
+    async fn resumed(source: &str, journal: Journal) -> (Vec<String>, Vec<String>, Json) {
+        let runner = FakeRunner::shared();
+        let workflow = Workflow::with_journal(
+            Script::parse(source).unwrap(),
+            Json::Null,
+            "/repo".into(),
+            runner.clone(),
+            Limits::default(),
+            journal,
+        );
+        let result = workflow.run().await.unwrap();
+        let changes = runner.changes.lock().unwrap().clone();
+        (runner.prompts(), changes, result)
+    }
+
+    /// A call is the same call only with the same options that change its
+    /// answer: the schema, the model and the effort. Its label, its phase,
+    /// its time limit and its retries do not matter.
+    #[tokio::test]
+    async fn a_call_whose_schema_model_or_effort_changed_runs_again_with_the_calls_after_it() {
+        let options = "{model: 'sonnet', effort: 'low', schema: {type: 'string'}, label: 'second'}";
+        let first = first_run(&three_steps(&format!(", {options}")), FakeRunner::shared()).await;
+
+        // Other options of the call changed: nothing runs again.
+        let shown = options.replace(
+            "label: 'second'",
+            "label: 'b', phase: 'B', timeoutMs: 5, retries: 2",
+        );
+        let (ran, _, _) = resumed(&three_steps(&format!(", {shown}")), first.journal()).await;
+        assert!(ran.is_empty(), "{ran:?}");
+
+        for changed in [
+            options.replace("'sonnet'", "'haiku'"),
+            options.replace("'low'", "'high'"),
+            options.replace("'string'", "'object'"),
+            options.replace("model: 'sonnet', ", ""),
+            options.replace("effort: 'low', ", ""),
+            options.replace("schema: {type: 'string'}, ", ""),
+        ] {
+            let (ran, changes, _) =
+                resumed(&three_steps(&format!(", {changed}")), first.journal()).await;
+            assert_eq!(ran, ["two", "three"], "{changed}");
+            assert_eq!(changes[0], "from 1 forgotten", "{changed}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_call_ends_reuse_for_the_calls_after_it() {
+        let runner = Arc::new(FakeRunner {
+            fail_on: vec!["two".into()],
+            ..FakeRunner::default()
+        });
+        let first = first_run(&three_steps(""), runner.clone()).await;
+        assert_eq!(
+            *runner.changes.lock().unwrap(),
+            [
+                "0 one started",
+                "0 one = \"answer to one\"",
+                "1 two started",
+                "1 two failed",
+                "2 three started",
+                "2 three = \"answer to three\"",
+            ]
+        );
+
+        // The third call finished and matches, and still runs again: it
+        // came after the one that failed.
+        let (ran, changes, result) = resumed(&three_steps(""), first.journal()).await;
+        assert_eq!(ran, ["two", "three"]);
+        assert_eq!(changes[0], "from 1 forgotten");
+        assert_eq!(
+            result,
+            serde_json::json!(["answer to one", "answer to two", "answer to three"])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_call_a_usage_limit_refused_runs_again_and_what_finished_after_it_is_reused() {
+        let runner = Arc::new(FakeRunner {
+            refuse_on: vec!["two".into()],
+            ..FakeRunner::default()
+        });
+        let first = first_run(&three_steps(""), runner.clone()).await;
+        // For the script the call failed: it got null and went on.
+        assert_eq!(
+            first.snapshot().phases[0].agents[1].status,
+            crate::progress::AgentStatus::Failed
+        );
+        assert_eq!(
+            *runner.changes.lock().unwrap(),
+            [
+                "0 one started",
+                "0 one = \"answer to one\"",
+                "1 two started",
+                "2 three started",
+                "2 three = \"answer to three\"",
+            ]
+        );
+
+        let (ran, changes, result) = resumed(&three_steps(""), first.journal()).await;
+        assert_eq!(ran, ["two"]);
+        assert_eq!(changes, ["1 two = \"answer to two\""]);
+        assert_eq!(
+            result,
+            serde_json::json!(["answer to one", "answer to two", "answer to three"])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_call_still_out_when_the_run_stopped_runs_again_and_what_finished_beside_it_is_reused()
+     {
+        let source = script(
+            "return await parallel([\n\
+             () => agent('one'),\n\
+             () => agent('two'),\n\
+             () => agent('three'),\n\
+             ])",
+        );
+        let runner = Arc::new(FakeRunner {
+            hang_on: vec!["two".into()],
+            ..FakeRunner::default()
+        });
+        let workflow = Arc::new(Workflow::new(
+            Script::parse(&source).unwrap(),
+            Json::Null,
+            "/repo".into(),
+            runner.clone(),
+            Limits::default(),
+        ));
+        let run = {
+            let workflow = workflow.clone();
+            tokio::spawn(async move { workflow.run().await })
+        };
+        while workflow.journal().completed().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+        workflow.stop();
+        run.await.unwrap().unwrap();
+        assert_eq!(workflow.snapshot().status, RunStatus::Stopped);
+        assert_eq!(
+            workflow
+                .journal()
+                .calls()
+                .into_iter()
+                .map(|(index, _, state)| (index, state.clone()))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    0,
+                    crate::CallState::Completed(Json::String("answer to one".into()))
+                ),
+                (1, crate::CallState::Unfinished),
+                (
+                    2,
+                    crate::CallState::Completed(Json::String("answer to three".into()))
+                ),
+            ]
+        );
+
+        let (ran, _, result) = resumed(&source, workflow.journal()).await;
+        assert_eq!(ran, ["two"]);
+        assert_eq!(
+            result,
+            serde_json::json!(["answer to one", "answer to two", "answer to three"])
+        );
+
+        // The call that was out is no longer the same call: reuse ends there.
+        let (ran, changes, _) = resumed(
+            &source.replace("'two'", "'two, revised'"),
+            workflow.journal(),
+        )
+        .await;
+        assert_eq!(ran, ["two, revised", "three"]);
+        assert_eq!(changes[0], "from 1 forgotten");
     }
 
     #[tokio::test]

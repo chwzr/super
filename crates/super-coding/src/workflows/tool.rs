@@ -6,7 +6,8 @@
 //! the workflow's answer. The script comes from the call (`script`), from a
 //! file (`scriptPath`, such as the copy every run saves) or from a saved
 //! workflow (`name`); `resumeFromRunId` replays the finished agent calls of
-//! an earlier run up to the first one whose prompt changed.
+//! an earlier run up to the first one that failed or is no longer the same
+//! call.
 
 use super::{ApprovalDecision, RunRecord, WorkflowPlan, WorkflowRuntime};
 use crate::session_runner::WorkflowTurnStatus;
@@ -243,7 +244,7 @@ impl AgentTool for WorkflowTool {
         }
         if let Some(run_id) = resumed {
             text.push_str(&format!(
-                " It reuses the finished agent calls of run {run_id} up to the first one whose prompt changed."
+                " It reuses the finished agent calls of run {run_id} up to the first call that failed or is no longer the same."
             ));
         }
         Ok(ToolResult {

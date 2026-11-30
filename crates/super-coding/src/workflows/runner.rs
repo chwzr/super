@@ -121,7 +121,14 @@ impl AgentRunner for SessionAgentRunner {
                 }
             }
             AgentStatus::Interrupted => AgentOutcome::Stopped,
-            _ => AgentOutcome::Failed(outcome.error.unwrap_or_else(|| "the agent failed".into())),
+            _ => {
+                let error = outcome.error.unwrap_or_else(|| "the agent failed".into());
+                if refused_for_a_usage_limit(&error) {
+                    AgentOutcome::Refused(error)
+                } else {
+                    AgentOutcome::Failed(error)
+                }
+            }
         }
     }
 
@@ -133,14 +140,24 @@ impl AgentRunner for SessionAgentRunner {
             .unwrap_or(0)
     }
 
-    /// Every finished agent call is on disk when it finishes, so a run cut
-    /// off by the end of the process can be resumed after a restart. A run
-    /// whose journal cannot be written keeps it in memory.
+    /// Every agent call is on disk when it starts and again when it ends,
+    /// so a run cut off by the end of the process can be resumed after a
+    /// restart, and a call that was out then is known as one that never
+    /// finished. A run whose journal cannot be written keeps it in memory.
     fn journal_changed(&self, change: JournalChange<'_>) {
         if let Some(path) = &self.journal {
             let _ = super::journal::append(path, change);
         }
     }
+}
+
+/// Whether an agent failed with `error` because a usage limit refused its
+/// request: the provider said the account is rate limited or out of quota
+/// ([`super_ai::auth::accounts::rate_limit_retry_after`], the rule by which
+/// a pooled account is rotated away from). An overloaded provider and a
+/// server error are failures like any other.
+fn refused_for_a_usage_limit(error: &str) -> bool {
+    super_ai::auth::accounts::rate_limit_retry_after(error).is_some()
 }
 
 /// A task name for the child session: lower-case letters, digits and
@@ -251,6 +268,25 @@ mod tests {
             task_name_for(&request("Audit", 1)),
             task_name_for(&request("Audit", 2))
         );
+    }
+
+    #[test]
+    fn a_usage_limit_is_told_from_other_failures() {
+        for error in [
+            r#"HTTP 429 Too Many Requests: {"error":{"type":"usage_limit_reached","resets_in_seconds":3600}}"#,
+            "You exceeded your current quota. Please retry in 33.47s.",
+            "rate limit exceeded",
+        ] {
+            assert!(refused_for_a_usage_limit(error), "{error}");
+        }
+        for error in [
+            "the agent's answer was not valid JSON: expected value at line 1 column 1",
+            "HTTP 503 Service Unavailable: rate limit exceeded upstream",
+            "HTTP 529: overloaded",
+            "the agent failed",
+        ] {
+            assert!(!refused_for_a_usage_limit(error), "{error}");
+        }
     }
 
     #[test]

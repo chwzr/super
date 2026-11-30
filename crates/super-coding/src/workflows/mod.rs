@@ -10,11 +10,11 @@
 //! Every run has an id (`wf_` and eight letters or digits). Its script is
 //! saved in the session's folder of workflows
 //! ([`workflows_dir`](crate::session::manager::workflows_dir)) as
-//! `<run id>.js`, and its journal of finished agent calls as
-//! `<run id>.journal.jsonl`, each call as it finishes, so that a later run
-//! can start from the file (`scriptPath`) and replay the calls that still
-//! match (`resumeFromRunId`), also after the process that ran it ended in
-//! the middle of the run. The session stores when a run starts and ends
+//! `<run id>.js`, and its journal of agent calls as
+//! `<run id>.journal.jsonl`, each call as it starts and as it ends, so that
+//! a later run can start from the file (`scriptPath`) and replay the calls
+//! that still match (`resumeFromRunId`), also after the process that ran it
+//! ended in the middle of the run. The session stores when a run starts and ends
 //! ([`crate::stored_state::WORKFLOW_RUN_ENTRY`]); a run that was cut off is
 //! announced once, as stopped, when the session is loaded again
 //! ([`cut_off_runs`]).
@@ -265,9 +265,9 @@ impl WorkflowRuntime {
                 .is_ok_and(|forgotten| forgotten.iter().any(|id| id == run_id))
     }
 
-    /// The finished agent calls of the run `run_id`, for a run that resumes
-    /// it: from the run itself while the session remembers it, else from its
-    /// journal in the session's folder of workflows. A run that still works
+    /// The agent calls of the run `run_id`, for a run that resumes it: from
+    /// the run itself while the session remembers it, else from its journal
+    /// in the session's folder of workflows. A run that still works
     /// cannot be resumed yet.
     pub fn journal_for(&self, run_id: &str) -> anyhow::Result<Journal> {
         if let Some(record) = self.find(run_id) {
@@ -431,8 +431,8 @@ impl WorkflowRuntime {
         Ok(record)
     }
 
-    /// Run a prepared workflow to completion, and save its journal of
-    /// finished agent calls beside its script for a run that resumes it.
+    /// Run a prepared workflow to completion, and save its journal of agent
+    /// calls beside its script for a run that resumes it.
     /// The session stores that the run started and how it ended; a run
     /// stopped because the session's host ends it is left as it was, cut
     /// off, so that it is announced when the session is loaded again.
@@ -652,7 +652,7 @@ pub(crate) fn cut_off_runs(
             .as_deref()
             .map(|directory| journal::path_in(directory, &run_id))
             .and_then(|path| journal::load(&path).ok())
-            .map_or(0, |journal| journal.len());
+            .map_or(0, |journal| journal.completed().len());
         let now = super_ai::now_ms();
         record(
             manager,
