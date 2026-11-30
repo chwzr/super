@@ -375,6 +375,13 @@ A `Bash` call with `run_in_background` answers at once; its `details` carry
 `details.exitCode` and, when the output was too long to return,
 `details.fullOutputPath`. A `Monitor` call's `details` carry `taskId`,
 `outputFile` and `timeoutMs`, and a `TaskStop` call's the stopped `task`.
+`Bash` calls of one answer whose commands only read run at the same time
+([README](../README.md#commands-that-only-read)), so their
+`tool_execution_update` and `tool_execution_end` events come in any order,
+each with its `toolCallId`, as those of other calls that run together do;
+the results in the conversation keep the order of the calls. In the session
+of an `Explore` or `Plan` agent a `Bash` or `Monitor` call whose command is
+not read-only ends as an error whose text is the refusal.
 
 `abort` cancels the turn. Whether the background tasks stop with it depends
 on the client: one that shows a stop control for each task (`initialize`
