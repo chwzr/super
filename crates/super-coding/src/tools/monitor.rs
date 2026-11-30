@@ -899,7 +899,7 @@ fn plural(count: u64) -> &'static str {
 /// place for follows the text on a line of its own, as `name: value`, so
 /// that it reaches the model whatever the text says; a value of `offered`
 /// is left out then. What a value holds is not read again.
-fn fill(text: &str, needed: &[(&str, &str)], offered: &[(&str, &str)]) -> String {
+pub(crate) fn fill(text: &str, needed: &[(&str, &str)], offered: &[(&str, &str)]) -> String {
     let mut filled = String::with_capacity(text.len());
     let mut placed = vec![false; needed.len()];
     let mut rest = text;

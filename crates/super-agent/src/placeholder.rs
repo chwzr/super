@@ -1005,6 +1005,132 @@ Only names from the listing (or that the user typed explicitly) are valid. Built
         r#"Reference for writing a Workflow tool script: the script language (a fixed subset of JavaScript), what a script can call, its limits, quality patterns and worked examples. Load before authoring a script for a workflow the user already opted into; it does not itself authorize running one."#,
     ),
     (
+        "Skill.workflow-authoring.example.fan_out",
+        r#"export const meta = {
+  name: 'audit-tools',
+  description: 'Audit every tool file for missing path checks',
+  phases: [{ title: 'Discover' }, { title: 'Audit' }, { title: 'Report' }],
+}
+
+phase('Discover')
+const found = await agent('List every .rs file under crates/super-coding/src/tools. Return the paths.', {
+  schema: {
+    type: 'object',
+    required: ['files'],
+    properties: { files: { type: 'array', items: { type: 'string' } } },
+  },
+})
+log(`auditing ${found.files.length} files`)
+
+phase('Audit')
+const findings = await pipeline(
+  found.files,
+  file => agent(`Audit ${file} for paths used without validation. Report each one.`, { label: file }),
+  finding => agent(`Try to refute this finding. Reply "confirmed" or "refuted" and why.\n\n${finding}`),
+)
+
+phase('Report')
+const kept = findings.filter(Boolean)
+return await agent(`Merge these audits into one ranked list, most severe first.\n\n${kept.join('\n\n')}`)"#,
+    ),
+    (
+        "Skill.workflow-authoring.example.perspectives",
+        r#"export const meta = {
+  name: 'three-angles',
+  description: 'Draft a plan from three angles, then choose between them',
+  phases: [{ title: 'Draft' }, { title: 'Choose' }],
+}
+
+phase('Draft')
+const drafts = await parallel([
+  () => agent(`Plan this work for correctness above all.\n\n${args}`, { label: 'correctness' }),
+  () => agent(`Plan this work for the smallest change.\n\n${args}`, { label: 'smallest' }),
+  () => agent(`Plan this work for long-term maintenance.\n\n${args}`, { label: 'maintenance' }),
+])
+
+phase('Choose')
+const usable = drafts.filter(Boolean)
+if (usable.length === 0) {
+  return 'every draft failed'
+}
+return await agent(`Weigh these plans against each other and recommend one.\n\n${usable.join('\n\n---\n\n')}`)"#,
+    ),
+    (
+        "Skill.workflow-authoring.size_advice",
+        r#"Aim for fewer than {agents} agents unless the task clearly needs more. This is guidance, not a limit."#,
+    ),
+    (
+        "Skill.workflow-authoring.size_advice.unrestricted",
+        r#"Size the workflow to the task because no agent-count guideline is set."#,
+    ),
+    (
+        "Skill.workflow-authoring.text",
+        r#"# Writing a dynamic workflow
+
+The user asked for this task to run as a dynamic workflow. Call the `Workflow` tool with a script that orchestrates child agents, instead of working through the task turn by turn yourself.
+
+Write the script once and let it run. Its intermediate results stay in script variables rather than in your context, which is what lets one run coordinate far more agents than a conversation can. {size_advice}
+
+## The language
+
+A script is a small, fixed subset of JavaScript. It is not JavaScript: anything outside this list is an error.
+
+Statements: `const`, `let`, assignment, `if` / `else`, `for (const item of list)`, `while`, `break`, `continue`, `return`, and an expression on its own. Top-level `await` is allowed.
+
+Expressions: numbers, strings, back-quoted template strings with `${...}`, `true`, `false`, `null`, array and object literals, `.field`, `[index]`, calls, arrow functions, `await`, `!`, unary `-`, `+ - * / %`, `=== !==`, `< <= > >=`, `&& || ??`, and `a ? b : c`.
+
+Not available, with what to use instead:
+- counted `for` loops, `++`, `--`: use `for (const item of list)` or `pipeline(...)`
+- `==`, `!=`: use `===` and `!==`
+- `function`, `class`, `var`: use `const` and arrow functions
+- `try` / `catch` / `throw`: an agent that fails returns null, so test for null instead
+- `import`, `require`: a script loads no modules and touches no files
+- `typeof`, `instanceof`: use `Array.isArray(value)` or `value === null`
+- `...` spread, `?.`, destructuring, computed object keys
+- `Date.now()`, `Math.random()`, `new Date()`: a script must be repeatable so a stopped run can resume. Pass a timestamp or a seed in through `args`.
+
+## What a script can call
+
+- `agent(prompt, options?)` starts one child agent and waits for its answer.
+- `parallel(tasks)` runs an array of zero-argument functions at once and returns their results in input order.
+- `pipeline(items, ...stages)` sends every item through each stage in turn, with items processed at the same time and results in input order.
+- `phase(title)` names the group the agents after it belong to, for the progress view.
+- `log(message)` shows one line above the phases in the progress view.
+- `args` is the input the workflow was invoked with. `cwd` is the working directory.
+- `JSON.stringify`, `JSON.parse`, `Object.keys`, `Object.values`, `Object.entries`, `Array.isArray`, `Math.min`, `Math.max`, `Math.floor`, `Math.ceil`, `Math.abs`, `Math.round`, `Number`, `String`, `Boolean`, `parseInt`, `parseFloat`, `isNaN`.
+- On arrays: `length`, `map`, `filter`, `find`, `some`, `every`, `slice`, `join`, `push`, `includes`, `indexOf`, `concat`, `flat`, `reverse`, `sort`.
+- On strings: `length`, `split`, `trim`, `toLowerCase`, `toUpperCase`, `includes`, `indexOf`, `startsWith`, `endsWith`, `slice`, `replace`, `replaceAll`, `padStart`, `padEnd`.
+
+`agent()` options, all optional: `label` for the progress view, `phase` to override the current phase, `model` such as `sonnet` or `haiku`, `effort` such as `low` or `high`, `schema` for a JSON Schema the answer must match, `timeoutMs`, and `retries`.
+
+## Two rules that decide whether a script works
+
+First, `agent()` returns **null** when that agent is stopped or fails. `parallel` and `pipeline` keep those nulls in place so the results line up with the input. Always drop them before using the results, with `.filter(Boolean)`, and never read a field off an agent result without knowing it is not null.
+
+Second, `agent()` returns **text** unless you pass a `schema`. Pass a schema whenever the script needs to read fields or iterate a list out of the answer. Without one you get a string and `.files` on it is an error.
+
+## Limits
+
+Up to {max_agents} agents in one run, up to {max_fanout} items in a single `parallel` or `pipeline` call, and up to 16 agents running at once. A script that exceeds one of these fails rather than quietly doing less.
+
+## Write a good workflow, not just a big one
+
+The value of a workflow is the pattern, not the agent count. Prefer shapes that produce a more trustworthy answer than one pass would: have independent agents check or try to refute each other's findings, draft from several angles and weigh them, or repeat a check-and-fix round until it stops making progress. Give each agent one bounded task and enough context to do it without guessing.
+
+Agents share one working directory. Two agents told to edit the same file will conflict, so give parallel writers separate files, or fan out for reading and keep the writing in one place.
+
+## Example: fan out over files, then verify
+
+{example.fan_out}
+
+## Example: several angles, then choose
+
+{example.perspectives}
+
+Give `Workflow` a one-sentence `description` and the `script`. If the script does not parse, the error names the line and a supported alternative: fix it and call the tool again.
+"#,
+    ),
+    (
         "SystemPrompt.advanced",
         r#"
 You are an agent working with the user toward their goals, using your own judgment along the way.
