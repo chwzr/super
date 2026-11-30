@@ -239,9 +239,9 @@ fn unknown_skill(name: &str, known: &[SkillSummary]) -> anyhow::Error {
     )
 }
 
-/// Run `skill` in an agent of its own, named after the skill: waited for
-/// within the caller's turn, or in the background when its frontmatter says
-/// so.
+/// Run `skill` in an agent of its own, described by the skill's name and
+/// named after it when that can name an agent: waited for within the
+/// caller's turn, or in the background when its frontmatter says so.
 async fn run_in_agent(
     session: &AgentSession,
     skill: &Skill,
@@ -261,6 +261,9 @@ async fn run_in_agent(
             )
         })?;
     let request = AgentRequest {
+        name: crate::agents::registry::checked_name(name)
+            .ok()
+            .map(str::to_string),
         description: name.to_string(),
         prompt: skills::skill_text(
             "Skill.agent_prompt",
@@ -277,10 +280,16 @@ async fn run_in_agent(
     };
     match registry.start(request, tool_call_id, cancel).await? {
         Started::Background(agent) => {
-            let mut text = format!(
-                "Skill {name} runs in the background as the agent {} ({}).",
-                agent.name, agent.id
-            );
+            let mut text = match &agent.name {
+                Some(agent_name) => format!(
+                    "Skill {name} runs in the background as the agent {agent_name} ({}).",
+                    agent.id
+                ),
+                None => format!(
+                    "Skill {name} runs in the background as the agent {}.",
+                    agent.id
+                ),
+            };
             if let Some(file) = &agent.session_file {
                 text.push_str(&format!(
                     " Its transcript is written to {}.",

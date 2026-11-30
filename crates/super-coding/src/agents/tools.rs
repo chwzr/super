@@ -6,8 +6,9 @@
 //! Two settings of the session decide which texts the tools show the model
 //! (`super::texts`): `enableForkSubagents` whether `Agent` tells of the
 //! type `fork`, and `enableAgentTeams` whether `SendMessage` and
-//! `ListAgents` tell of teammates and other sessions and `SendMessage` has
-//! `notify_when_idle`.
+//! `ListAgents` tell of teammates and other sessions, `SendMessage` has
+//! `notify_when_idle` and `Agent` shows its `name` parameter. `Agent` takes
+//! a `name` also while it does not show the parameter.
 
 use super::registry::{AgentRequest, Delivery, Isolation, Started};
 use super::texts;
@@ -70,12 +71,45 @@ impl LaunchAgentTool {
     fn fork_offered(&self) -> bool {
         switched_on(&self.session, AgentSession::fork_agents_enabled)
     }
+
+    /// The schema of the tool's arguments, with the `name` parameter when
+    /// `named`: the model is shown it only while agent teams are on.
+    fn schema(&self, named: bool) -> Value {
+        let fork_offered = self.fork_offered();
+        let p = |name, schema| described(schema, texts::agent_parameter(name, fork_offered));
+        let mut properties = serde_json::Map::new();
+        for (name, schema) in [
+            ("description", json!({"type": "string"})),
+            ("prompt", json!({"type": "string"})),
+            ("subagent_type", json!({"type": "string"})),
+            ("name", json!({"type": "string"})),
+            ("model", json!({"type": "string"})),
+            ("effort", json!({"type": "string"})),
+            ("run_in_background", json!({"type": "boolean"})),
+            (
+                "isolation",
+                json!({"type": "string", "enum": ["worktree", "remote"]}),
+            ),
+        ] {
+            if named || name != "name" {
+                properties.insert(name.to_string(), p(name, schema));
+            }
+        }
+        json!({
+            "type": "object",
+            "properties": properties,
+            "required": ["description", "prompt"],
+            "additionalProperties": false,
+        })
+    }
 }
 
 #[derive(Deserialize)]
 struct AgentArgs {
     description: String,
     prompt: String,
+    #[serde(default)]
+    name: Option<String>,
     #[serde(default)]
     subagent_type: Option<String>,
     #[serde(default)]
@@ -102,23 +136,18 @@ impl AgentTool for LaunchAgentTool {
         texts::agent_description(self.fork_offered())
     }
 
+    /// `name` is a parameter the model sees only while the session tells
+    /// of agent teams.
     fn parameters(&self) -> Value {
-        let fork_offered = self.fork_offered();
-        let p = |name, schema| described(schema, texts::agent_parameter(name, fork_offered));
-        json!({
-            "type": "object",
-            "properties": {
-                "description": p("description", json!({"type": "string"})),
-                "prompt": p("prompt", json!({"type": "string"})),
-                "subagent_type": p("subagent_type", json!({"type": "string"})),
-                "model": p("model", json!({"type": "string"})),
-                "effort": p("effort", json!({"type": "string"})),
-                "run_in_background": p("run_in_background", json!({"type": "boolean"})),
-                "isolation": p("isolation", json!({"type": "string", "enum": ["worktree", "remote"]})),
-            },
-            "required": ["description", "prompt"],
-            "additionalProperties": false,
-        })
+        self.schema(switched_on(
+            &self.session,
+            AgentSession::agent_teams_enabled,
+        ))
+    }
+
+    /// A call may give a `name` whether or not the parameter is shown.
+    fn accepted_parameters(&self) -> Value {
+        self.schema(true)
     }
 
     fn prepare_arguments(&self, mut args: Value) -> Value {
@@ -127,6 +156,7 @@ impl AgentTool for LaunchAgentTool {
                 object,
                 &[
                     "subagent_type",
+                    "name",
                     "model",
                     "effort",
                     "run_in_background",
@@ -159,6 +189,7 @@ impl AgentTool for LaunchAgentTool {
             ),
         };
         let request = AgentRequest {
+            name: args.name,
             description: args.description,
             prompt: args.prompt,
             agent_type: args.subagent_type,
@@ -403,6 +434,19 @@ pub struct ListAgentsTool {
     session: Weak<AgentSession>,
 }
 
+/// An agent as the listing's details give it to clients: its id, its name
+/// when it has one, its description, its type and its status.
+fn listed(agent: &super::AgentInfo) -> Value {
+    let mut listed = json!({"id": agent.id});
+    if let Some(name) = &agent.name {
+        listed["name"] = json!(name);
+    }
+    listed["description"] = json!(agent.description);
+    listed["type"] = json!(agent.agent_type);
+    listed["status"] = json!(agent.status);
+    listed
+}
+
 #[async_trait::async_trait]
 impl AgentTool for ListAgentsTool {
     fn name(&self) -> &str {
@@ -472,14 +516,7 @@ impl AgentTool for ListAgentsTool {
             .iter()
             .skip(start)
             .take(PAGE_SIZE)
-            .map(|agent| {
-                json!({
-                    "name": agent.name,
-                    "id": agent.id,
-                    "type": agent.agent_type,
-                    "status": agent.status,
-                })
-            })
+            .map(listed)
             .collect();
         let mut listing = json!({"agents": page});
         let next = start.saturating_add(PAGE_SIZE);

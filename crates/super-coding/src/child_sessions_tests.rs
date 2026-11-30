@@ -139,7 +139,10 @@ async fn a_session_loaded_again_rebuilds_its_agents_and_resumes_one_from_its_tra
         .unwrap();
     registry(&first)
         .start(
-            request("Held", "hold", true),
+            crate::agents::AgentRequest {
+                name: Some("held".into()),
+                ..request("Held", "hold", true)
+            },
             "call_2",
             CancellationToken::new(),
         )
@@ -181,14 +184,19 @@ async fn a_session_loaded_again_rebuilds_its_agents_and_resumes_one_from_its_tra
     let rebuilt = registry(&second).list();
     assert_eq!(rebuilt.len(), 2, "{rebuilt:?}");
     assert_eq!(rebuilt[0].id, work.id);
-    assert_eq!(rebuilt[0].name, "Work");
+    assert_eq!(rebuilt[0].description, "Work");
+    assert_eq!(rebuilt[0].name, None);
     assert_eq!(rebuilt[0].agent_type, "general-purpose");
     assert_eq!(rebuilt[0].status, TaskStatus::Completed);
     assert!(!rebuilt[0].background);
     assert_eq!(rebuilt[0].session_file, work.session_file);
-    // Held's run left no end behind: it counts as stopped.
+    // Held's run left no end behind: it counts as stopped. It is found by
+    // the name its call gave it, which its stored session keeps.
     assert_eq!(rebuilt[1].id, held.id);
     assert_eq!(rebuilt[1].status, TaskStatus::Stopped);
+    assert_eq!(rebuilt[1].name.as_deref(), Some("held"));
+    assert_eq!(rebuilt[1].description, "Held");
+    assert_eq!(registry(&second).find("held").unwrap().id, held.id);
     // Nothing of them is loaded yet.
     assert!(registry(&second).built_sessions().is_empty());
     first.stop_background_tasks();
@@ -715,6 +723,7 @@ fn a_stored_agent_is_read_from_its_subagent_entry_and_its_last_run() {
             SUBAGENT_ENTRY,
             Some(json!({
                 "taskName": "Review",
+                "agentName": "reviewer",
                 "agentId": "a1b2c3d4e",
                 "agentType": "Explore",
                 "model": {"provider": "openai", "id": "gpt-test"},
@@ -726,7 +735,8 @@ fn a_stored_agent_is_read_from_its_subagent_entry_and_its_last_run() {
     let read = || crate::agents::registry::read_stored_agent(&file).unwrap();
     // No run ended yet: it was cut off.
     assert_eq!(read().status, TaskStatus::Stopped);
-    assert_eq!(read().name, "Review");
+    assert_eq!(read().description, "Review");
+    assert_eq!(read().name.as_deref(), Some("reviewer"));
     assert_eq!(read().agent_type, "Explore");
     assert_eq!(read().model, Some(("openai".into(), "gpt-test".into())));
     assert_eq!(read().thinking, Some(ThinkingLevel::High));
@@ -1222,7 +1232,9 @@ async fn a_jobs_child_is_an_agent_of_the_session_for_storage_and_clients() {
         .map(|agent| agent.agent_type.as_str())
         .collect();
     assert_eq!(types, ["loop", "autoresearch", "loop"]);
-    assert_eq!(agents[0].name, format!("loop_{}", looped.snapshot().id));
+    let named = format!("loop_{}", looped.snapshot().id);
+    assert_eq!(agents[0].name.as_deref(), Some(named.as_str()));
+    assert_eq!(agents[0].description, named);
     let statuses: Vec<TaskStatus> = agents.iter().map(|agent| agent.status).collect();
     assert_eq!(
         statuses,
@@ -1329,7 +1341,7 @@ async fn a_job_started_first_in_a_new_session_leaves_a_session_that_opens_again_
     let again = main_session(opened, stream, Vec::new());
     let agents = registry(&again).list();
     assert_eq!(agents.len(), 1, "{agents:?}");
-    assert_eq!(agents[0].name, format!("loop_{}", job.snapshot().id));
+    assert_eq!(agents[0].name, Some(format!("loop_{}", job.snapshot().id)));
 }
 
 /// A stored agent of a built-in type is not resumed as the type a file of

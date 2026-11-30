@@ -630,7 +630,7 @@ async fn prepare_tool_call(
         return Err(error(format!("Tool {} not found", tc.name), false));
     };
     let args = tool.prepare_arguments(tc.arguments.clone());
-    if let Err(msg) = validate_arguments(&tool.parameters(), &args) {
+    if let Err(msg) = validate_arguments(&tool.accepted_parameters(), &args) {
         return Err(error(msg, false));
     }
     if let Some(before) = &config.before_tool_call

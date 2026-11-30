@@ -128,7 +128,10 @@ export interface AgentInfo {
   id: string
   /** What `agents` and `agentEntries` take: ids joined by `/`. */
   path: string
-  name: string
+  /** The name it is addressed by, when it was given one. */
+  name?: string
+  /** A few words on what it does. */
+  description: string
   type: string
   status: TaskStatus
   background: boolean

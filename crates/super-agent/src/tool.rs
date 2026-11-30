@@ -100,6 +100,12 @@ pub trait AgentTool: Send + Sync {
     fn description(&self) -> String;
     /// JSON schema object describing the arguments.
     fn parameters(&self) -> Value;
+    /// JSON schema object a call's arguments are checked against:
+    /// [`parameters`](Self::parameters), what the model is shown, unless the
+    /// tool takes a parameter it does not show.
+    fn accepted_parameters(&self) -> Value {
+        self.parameters()
+    }
     fn execution_mode(&self) -> ExecutionMode {
         ExecutionMode::Parallel
     }

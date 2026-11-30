@@ -242,6 +242,8 @@ impl<'a> SubagentSpec<'a> {
 pub(crate) struct AgentChild<'a> {
     pub id: &'a str,
     pub agent_type: &'a AgentType,
+    /// The name the `Agent` call gave it, when it gave one.
+    pub name: Option<&'a str>,
     pub description: &'a str,
     pub model: Model,
     pub thinking: ThinkingLevel,
@@ -2748,6 +2750,7 @@ impl AgentSession {
             history,
             serde_json::json!({
                 "taskName": child.description,
+                "agentName": child.name,
                 "canonicalPath": self.agent_path(child.id),
                 "agentId": child.id,
                 "agentType": child.agent_type.name,

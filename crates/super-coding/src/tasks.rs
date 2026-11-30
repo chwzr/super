@@ -384,6 +384,32 @@ impl BackgroundTasks {
         })
     }
 
+    /// Take the name `name` from every running task of `kind` that has it,
+    /// so that a task registered next can have it: an agent's name passes to
+    /// the newest agent that was given it, and the earlier one is found by
+    /// its id.
+    pub(crate) fn release_name(&self, name: &str, kind: TaskKind) {
+        let renamed: Vec<TaskInfo> = self
+            .records
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|record| {
+                let mut info = record.info.lock().unwrap();
+                let held = info.status.is_running()
+                    && info.kind == kind
+                    && info.name.as_deref() == Some(name);
+                held.then(|| {
+                    info.name = None;
+                    info.clone()
+                })
+            })
+            .collect();
+        for task in renamed {
+            self.emit(SessionEvent::TaskUpdated(task));
+        }
+    }
+
     /// Every task the session remembers, oldest first.
     pub fn list(&self) -> Vec<TaskInfo> {
         self.records

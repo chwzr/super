@@ -228,9 +228,13 @@ class AgentOriginData(TypedDict, total=False):
 
 
 class AgentInfoData(TypedDict, total=False):
+    """An agent of a session. ``name`` is there when the agent was given
+    one; ``description`` says in a few words what it does."""
+
     id: Required[str]
     path: Required[str]
-    name: Required[str]
+    name: str
+    description: Required[str]
     type: Required[str]
     status: Required[TaskStatus]
     background: Required[bool]

@@ -740,6 +740,97 @@ async fn invalid_arguments_rejected_by_schema() {
     assert!(tr.is_error);
 }
 
+/// A tool that takes a parameter it does not show the model.
+struct HiddenParameterTool {
+    seen: Mutex<Vec<Value>>,
+}
+
+#[async_trait::async_trait]
+impl AgentTool for HiddenParameterTool {
+    fn name(&self) -> &str {
+        "hidden"
+    }
+
+    fn description(&self) -> String {
+        "a tool with a parameter it does not show".into()
+    }
+
+    fn parameters(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {"value": {"type": "string"}},
+            "additionalProperties": false,
+        })
+    }
+
+    fn accepted_parameters(&self) -> Value {
+        let mut schema = self.parameters();
+        schema["properties"]["extra"] = json!({"type": "string"});
+        schema
+    }
+
+    async fn execute(
+        &self,
+        _id: &str,
+        args: Value,
+        _cancel: CancellationToken,
+        _on_update: Option<ToolUpdateSink>,
+    ) -> anyhow::Result<ToolResult> {
+        self.seen.lock().unwrap().push(args);
+        Ok(ToolResult::text("taken"))
+    }
+}
+
+/// A call is checked against the schema the tool accepts, which may hold a
+/// parameter the schema the model is shown leaves out.
+#[tokio::test]
+async fn arguments_are_checked_against_what_the_tool_accepts() {
+    let tool = Arc::new(HiddenParameterTool {
+        seen: Mutex::new(Vec::new()),
+    });
+    assert!(
+        tool.to_def().parameters["properties"]
+            .get("extra")
+            .is_none()
+    );
+    let config = scripted_config(vec![
+        assistant_tool_call(
+            "hidden",
+            json!({"value": "a", "extra": "b"}),
+            StopReason::ToolUse,
+        ),
+        assistant_tool_call(
+            "hidden",
+            json!({"value": "a", "other": "c"}),
+            StopReason::ToolUse,
+        ),
+        assistant_text("ok", StopReason::Stop),
+    ]);
+    let messages = run_agent_loop(
+        vec![AgentMessage::user("go")],
+        AgentContext {
+            tools: vec![tool.clone()],
+            ..Default::default()
+        },
+        config,
+        CancellationToken::new(),
+        Arc::new(|_| {}),
+    )
+    .await;
+    assert_eq!(
+        *tool.seen.lock().unwrap(),
+        [json!({"value": "a", "extra": "b"})]
+    );
+    let results: Vec<bool> = messages
+        .iter()
+        .filter_map(|message| match message {
+            AgentMessage::ToolResult(result) => Some(result.is_error),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results, [false, true]);
+}
+
 #[tokio::test]
 async fn parallel_tool_limit_applies_backpressure_and_keeps_result_order() {
     let tool = Arc::new(MeasuredTool::new(Duration::from_millis(1)));

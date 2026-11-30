@@ -81,6 +81,7 @@ A fork keeps its tool output out of your context. If you are the fork, execute d
         "Agent.param.model",
         r#"Optional model override for this agent. Takes precedence over the agent definition's model frontmatter and the configured default subagent model. If omitted, uses the agent definition's model, else the default (inherits from the parent unless a default subagent model is configured). Ignored for subagent_type: "fork" — forks always inherit the parent model."#,
     ),
+    ("Agent.param.name", r#"SUPER_PROMPT_TODO(Agent.param.name)"#),
     ("Agent.param.prompt", r#"The task for the agent to perform"#),
     (
         "Agent.param.run_in_background",

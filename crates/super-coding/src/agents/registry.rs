@@ -11,6 +11,12 @@
 //! A finished agent keeps its session, so a message sent to it with
 //! `SendMessage` resumes it as a background run.
 //!
+//! An agent has a name when its `Agent` call gave it one ([`checked_name`]
+//! says what a name may be). A message reaches it by its id or by that
+//! name; a name several agents were given names the newest of them, and the
+//! others are reached by their ids. The call's `description` says what the
+//! agent does and is no name.
+//!
 //! An agent's session is stored like any session, in the folder of agents
 //! of its parent's session file
 //! ([`agents_dir`](crate::session::manager::agents_dir)), as
@@ -32,6 +38,7 @@
 //! says: `ListAgents` and `SendMessage` know only the agents the session
 //! started itself, and they do not count against [`MAX_RUNNING`].
 
+use super::tools::MAIN;
 use super::types::{AgentType, FORK, GENERAL_PURPOSE};
 use crate::child_turn::{AgentStatus, ChildRun, ChildTurnOutcome};
 use crate::notifications::{Priority, agent_message};
@@ -57,6 +64,56 @@ pub const AGENT_RUN_ENTRY: &str = "agent_run";
 pub const MAX_RUNNING: usize = 20;
 /// Agents nest at most this deep: the main session's agents are at depth 1.
 pub const MAX_DEPTH: usize = 3;
+/// An agent's name has at most this many characters.
+pub const MAX_NAME_LENGTH: usize = 64;
+
+/// The words that address something other than an agent, so that no agent
+/// is named so, in any case of their letters.
+const RESERVED_NAMES: &[&str] = &[MAIN];
+
+/// `name` as the name of an agent, or what keeps it from being one. A name
+/// is letters, digits, underscores and hyphens, starts with a letter or a
+/// digit, has at most [`MAX_NAME_LENGTH`] characters, is no word that
+/// addresses something else (`main`) and does not look like an agent's id.
+pub(crate) fn checked_name(name: &str) -> anyhow::Result<&str> {
+    let allowed = |character: char| character.is_ascii_alphanumeric() || "_-".contains(character);
+    if !name.starts_with(|first: char| first.is_ascii_alphanumeric()) || !name.chars().all(allowed)
+    {
+        anyhow::bail!(
+            "name '{name}' cannot name an agent; use letters, digits, underscores and hyphens, and start with a letter or a digit."
+        );
+    }
+    if name.len() > MAX_NAME_LENGTH {
+        anyhow::bail!(
+            "name has {} characters, and an agent's name has at most {MAX_NAME_LENGTH}; give a shorter one.",
+            name.len()
+        );
+    }
+    if RESERVED_NAMES
+        .iter()
+        .any(|reserved| reserved.eq_ignore_ascii_case(name))
+    {
+        anyhow::bail!(
+            "name '{name}' is reserved: '{MAIN}' addresses the main conversation; choose another name."
+        );
+    }
+    if is_id_shaped(name) {
+        anyhow::bail!(
+            "name '{name}' looks like an agent's id (a and eight letters or digits); choose another name."
+        );
+    }
+    Ok(name)
+}
+
+/// Whether `text` has the shape of an agent's id: `a` and eight lower-case
+/// letters or digits.
+fn is_id_shaped(text: &str) -> bool {
+    text.len() == 9
+        && text.starts_with('a')
+        && text
+            .chars()
+            .all(|character| character.is_ascii_lowercase() || character.is_ascii_digit())
+}
 
 /// Where an agent works.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,7 +174,10 @@ impl AgentOrigin {
 /// What a call of the `Agent` tool asks for.
 #[derive(Debug, Clone, Default)]
 pub struct AgentRequest {
-    /// A few words on what the agent does; it is also the agent's name.
+    /// The name the agent is addressed by ([`checked_name`]); `None`, or an
+    /// empty one, starts an agent without a name.
+    pub name: Option<String>,
+    /// A few words on what the agent does.
     pub description: String,
     pub prompt: String,
     /// The name of an agent type; `None` is `general-purpose`.
@@ -136,8 +196,14 @@ pub struct AgentRequest {
 #[serde(rename_all = "camelCase")]
 pub struct AgentInfo {
     pub id: String,
-    /// The description it was started with.
-    pub name: String,
+    /// The name it is addressed by: the `name` its `Agent` call gave it,
+    /// or what its workflow or job calls it. An agent started without one
+    /// has none and is addressed by its id.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// A few words on what it does: the `description` of its `Agent` call,
+    /// or what its workflow or job calls it.
+    pub description: String,
     #[serde(rename = "type")]
     pub agent_type: String,
     pub status: TaskStatus,
@@ -174,7 +240,8 @@ pub(crate) enum Delivery {
 /// One agent the registry knows.
 pub(crate) struct AgentRecord {
     id: String,
-    name: String,
+    name: Option<String>,
+    description: String,
     agent_type: String,
     origin: AgentOrigin,
     /// Built when the agent starts; for an agent rebuilt from its stored
@@ -195,7 +262,8 @@ pub(crate) struct AgentRecord {
 pub(crate) struct StoredAgent {
     pub file: PathBuf,
     pub id: String,
-    pub name: String,
+    pub name: Option<String>,
+    pub description: String,
     pub agent_type: String,
     /// Where its type came from ([`AgentTypeSource::label`](crate::agents::types::AgentTypeSource::label)), when the
     /// stored session says.
@@ -226,7 +294,8 @@ impl AgentRecord {
     /// [`AgentRegistry::insert`] takes it.
     pub(crate) fn new(
         id: String,
-        name: String,
+        name: Option<String>,
+        description: String,
         agent_type: String,
         session: Arc<AgentSession>,
         background: bool,
@@ -241,6 +310,7 @@ impl AgentRecord {
         AgentRecord {
             id,
             name,
+            description,
             agent_type,
             origin: AgentOrigin::Agent,
             session: Mutex::new(Some(session)),
@@ -261,6 +331,7 @@ impl AgentRecord {
         AgentRecord {
             id: stored.id.clone(),
             name: stored.name.clone(),
+            description: stored.description.clone(),
             agent_type: stored.agent_type.clone(),
             origin: stored.origin.clone(),
             session: Mutex::new(None),
@@ -361,6 +432,7 @@ impl AgentRecord {
         AgentInfo {
             id: self.id.clone(),
             name: self.name.clone(),
+            description: self.description.clone(),
             agent_type: self.agent_type.clone(),
             status,
             background,
@@ -434,7 +506,7 @@ impl AgentRegistry {
         agents
     }
 
-    /// The agent with this id, else the one agent with this name.
+    /// The agent with this id, else the newest agent with this name.
     pub fn find(&self, id_or_name: &str) -> anyhow::Result<AgentInfo> {
         let record = self.resolve(id_or_name, |_| true)?;
         Ok(record.info(self.owner.upgrade().as_deref()))
@@ -533,6 +605,10 @@ impl AgentRegistry {
         if description.is_empty() {
             anyhow::bail!("description is empty; say in a few words what the agent does.");
         }
+        let name = match request.name.as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some(name) => Some(checked_name(name)?),
+        };
         if request.prompt.trim().is_empty() {
             anyhow::bail!("prompt is empty; give the agent its task.");
         }
@@ -566,6 +642,7 @@ impl AgentRegistry {
             let child = owner.create_agent_session(crate::session_runner::AgentChild {
                 id: &id,
                 agent_type,
+                name,
                 description,
                 model,
                 thinking,
@@ -576,7 +653,8 @@ impl AgentRegistry {
             // A background run is stopped through its task, a waited one
             // with the caller's turn.
             let (handle, stop) = if request.background {
-                let handle = register_run(&owner, &id, description, &child, tool_use_id)?;
+                // A new agent is the newest of its name.
+                let handle = register_run(&owner, &id, name, description, &child, tool_use_id)?;
                 let stop = handle.stop_signal();
                 (Some(handle), stop)
             } else {
@@ -584,6 +662,7 @@ impl AgentRegistry {
             };
             let record = Arc::new(AgentRecord::new(
                 id.clone(),
+                name.map(str::to_string),
                 description.to_string(),
                 agent_type.name.clone(),
                 child.clone(),
@@ -660,7 +739,14 @@ impl AgentRegistry {
         if record.worktree.lock().unwrap().is_none() && !session.working_folder().exists() {
             session.move_agent_to(&owner.working_folder());
         }
-        let handle = register_run(&owner, &record.id, &record.name, &session, tool_use_id)?;
+        let handle = register_run(
+            &owner,
+            &record.id,
+            self.held_name(&record).as_deref(),
+            &record.description,
+            &session,
+            tool_use_id,
+        )?;
         record.begin_run(true, handle.stop_signal());
         self.spawn_run(record.clone(), session, handle, note);
         Ok(Delivery::Resumed(record.info(Some(&owner))))
@@ -679,6 +765,7 @@ impl AgentRegistry {
     ) -> Arc<AgentRecord> {
         let mut record = AgentRecord::new(
             id.to_string(),
+            Some(name.to_string()),
             name.to_string(),
             origin.child_type().to_string(),
             session.clone(),
@@ -787,33 +874,39 @@ impl AgentRegistry {
         }
     }
 
-    /// The agent with this id, else the one agent with this name, among
-    /// those `known` admits.
+    /// The agent with this id, else the newest agent with this name, among
+    /// those `known` admits. An agent whose name a newer one was given is
+    /// found by its id.
     fn resolve(
         &self,
         id_or_name: &str,
         known: impl Fn(&AgentRecord) -> bool,
     ) -> anyhow::Result<Arc<AgentRecord>> {
         let records = self.records.lock().unwrap();
-        let records: Vec<&Arc<AgentRecord>> =
-            records.iter().filter(|record| known(record)).collect();
-        if let Some(record) = records.iter().find(|record| record.id == id_or_name) {
-            return Ok((*record).clone());
+        let mut admitted = records.iter().filter(|record| known(record));
+        if let Some(record) = admitted.clone().find(|record| record.id == id_or_name) {
+            return Ok(record.clone());
         }
-        let named: Vec<&Arc<AgentRecord>> = records
+        admitted
+            .rfind(|record| record.name.as_deref() == Some(id_or_name))
+            .cloned()
+            .with_context(|| {
+                format!(
+                    "No agent of this session has the id or name '{id_or_name}'; ListAgents lists them."
+                )
+            })
+    }
+
+    /// The name of the agent of `record` while it is the newest agent the
+    /// session started that was given it: the name its background task is
+    /// found and stopped by.
+    fn held_name(&self, record: &AgentRecord) -> Option<String> {
+        let name = record.name.as_deref()?;
+        let records = self.records.lock().unwrap();
+        let newest = records
             .iter()
-            .filter(|record| record.name == id_or_name)
-            .copied()
-            .collect();
-        match named.as_slice() {
-            [record] => Ok((*record).clone()),
-            [] => anyhow::bail!(
-                "No agent of this session has the id or name '{id_or_name}'; ListAgents lists them."
-            ),
-            _ => anyhow::bail!(
-                "Several agents of this session are named '{id_or_name}'; give the id of one of them."
-            ),
-        }
+            .rfind(|known| known.origin.is_agent_call() && known.name.as_deref() == Some(name))?;
+        (newest.id == record.id).then(|| name.to_string())
     }
 
     /// Refuse a run beyond [`MAX_RUNNING`]. A run stopped through the task
@@ -930,7 +1023,7 @@ impl AgentRegistry {
             observer.agent_settled(&record.id);
         }
         if let Some(handle) = handle {
-            let mut ended = task_outcome(&record.name, outcome);
+            let mut ended = task_outcome(&record.description, outcome);
             if let Some(worktree) = kept {
                 ended = ended.with_worktree(worktree);
             }
@@ -979,8 +1072,13 @@ async fn settle_worktree(record: &AgentRecord) -> Option<Worktree> {
 #[serde(rename_all = "camelCase")]
 struct SubagentEntry {
     agent_id: Option<String>,
+    /// What the child is shown as: the description of an `Agent` call, or
+    /// what a workflow or a job calls its child.
     #[serde(default)]
     task_name: String,
+    /// The name an `Agent` call gave its agent.
+    #[serde(default)]
+    agent_name: Option<String>,
     #[serde(default)]
     agent_type: Option<String>,
     /// Where the type came from ([`AgentTypeSource::label`](crate::agents::types::AgentTypeSource::label)); missing in
@@ -1070,13 +1168,22 @@ pub(crate) fn read_stored_agent(file: &Path) -> Option<StoredAgent> {
         None => (TaskStatus::Stopped, false),
     };
     let worktree = last_run.and_then(|run| run.worktree).or(subagent.worktree);
+    let description = if subagent.task_name.is_empty() {
+        id.clone()
+    } else {
+        subagent.task_name
+    };
+    // An agent of an `Agent` call has the name the call gave it; a child
+    // of a workflow or a job is named as it is shown.
+    let name = if subagent.origin.is_agent_call() {
+        subagent.agent_name.filter(|name| !name.is_empty())
+    } else {
+        Some(description.clone())
+    };
     Some(StoredAgent {
         file: file.to_path_buf(),
-        name: if subagent.task_name.is_empty() {
-            id.clone()
-        } else {
-            subagent.task_name
-        },
+        name,
+        description,
         id,
         agent_type: subagent
             .agent_type
@@ -1141,17 +1248,20 @@ fn resumable(owner: &AgentSession, stored: &StoredAgent) -> anyhow::Result<()> {
 }
 
 /// Register a background run of the agent `id` as a task of `owner` with
-/// that id, the agent's transcript as its output file, and the agent's name
-/// while no other running task has it, so that `TaskStop` and `stop_task`
-/// find the agent by its name too.
+/// that id, the agent's `description`, its transcript as the output file,
+/// and `name`, the agent's name while it is the newest agent that was given
+/// it, so that `TaskStop` and `stop_task` find the agent by its name too.
+/// The name passes to this task from a running agent that had it; a running
+/// task of another kind keeps it, and this one then has none.
 fn register_run(
     owner: &AgentSession,
     id: &str,
-    name: &str,
+    name: Option<&str>,
+    description: &str,
     session: &AgentSession,
     tool_use_id: &str,
 ) -> anyhow::Result<TaskHandle> {
-    let mut spec = TaskSpec::new(TaskKind::Agent, name).with_id(id);
+    let mut spec = TaskSpec::new(TaskKind::Agent, description).with_id(id);
     if !tool_use_id.is_empty() {
         spec = spec.with_tool_use_id(tool_use_id);
     }
@@ -1159,10 +1269,11 @@ fn register_run(
         spec = spec.with_output_file(file);
     }
     let tasks = owner.background_tasks();
-    if !name.trim().is_empty()
-        && let Ok(handle) = tasks.register(spec.clone().with_name(name))
-    {
-        return Ok(handle);
+    if let Some(name) = name {
+        tasks.release_name(name, TaskKind::Agent);
+        if let Ok(handle) = tasks.register(spec.clone().with_name(name)) {
+            return Ok(handle);
+        }
     }
     tasks
         .register(spec)

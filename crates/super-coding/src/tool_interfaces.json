@@ -11,6 +11,9 @@
       "subagent_type": {
         "type": "string"
       },
+      "name": {
+        "type": "string"
+      },
       "model": {
         "type": "string"
       },

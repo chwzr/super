@@ -310,6 +310,14 @@ pub(crate) fn request(description: &str, prompt: &str, background: bool) -> Agen
     }
 }
 
+/// [`request`] for an agent that is given the name `name`.
+fn named(name: &str, description: &str, prompt: &str, background: bool) -> AgentRequest {
+    AgentRequest {
+        name: Some(name.into()),
+        ..request(description, prompt, background)
+    }
+}
+
 pub(crate) fn last_tool_result(context: &Context) -> super_ai::ToolResultMessage {
     context
         .messages
@@ -388,7 +396,9 @@ async fn a_background_agent_is_announced_with_its_report_and_wakes_the_idle_pare
     assert_eq!(agents.len(), 1);
     let agent = agents[0].clone();
     assert!(agent.id.starts_with('a') && agent.id.len() == 9);
-    assert_eq!(agent.name, "Review the diff");
+    // The description says what it does and is no name.
+    assert_eq!(agent.description, "Review the diff");
+    assert_eq!(agent.name, None);
     assert_eq!(agent.agent_type, "general-purpose");
     assert!(agent.background);
     let transcript = agent.session_file.clone().expect("a stored transcript");
@@ -556,7 +566,7 @@ async fn an_agent_can_start_an_agent_of_its_own() {
         .unwrap()
         .list();
     assert_eq!(inner.len(), 1);
-    assert_eq!(inner[0].name, "Inner");
+    assert_eq!(inner[0].description, "Inner");
     assert_eq!(inner[0].status, TaskStatus::Completed);
 }
 
@@ -575,6 +585,7 @@ fn child_of(parent: &Arc<AgentSession>, agent_type: &AgentType, depth: usize) ->
         .create_agent_session(AgentChild {
             id: &parent.background_tasks().new_id(TaskKind::Agent),
             agent_type,
+            name: None,
             description: "test",
             model: parent.model(),
             thinking: parent.thinking_level(),
@@ -1238,7 +1249,7 @@ async fn a_message_to_a_finished_agent_resumes_it_in_the_background() {
     let registry = fixture.registry();
     registry
         .start(
-            request("Work", "child task", false),
+            named("worker", "Work", "child task", false),
             "call_1",
             CancellationToken::new(),
         )
@@ -1246,12 +1257,28 @@ async fn a_message_to_a_finished_agent_resumes_it_in_the_background() {
         .unwrap();
     let agent = registry.list().pop().unwrap();
     assert_eq!(agent.status, TaskStatus::Completed);
+    assert_eq!(agent.name.as_deref(), Some("worker"));
 
-    let sent = fixture
+    // The description of the call is no name.
+    let refused = fixture
         .tool("SendMessage")
         .execute(
             "call_2",
             json!({"to": "Work", "message": "now the tests"}),
+            CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "No agent of this session has the id or name 'Work'; ListAgents lists them."
+    );
+    let sent = fixture
+        .tool("SendMessage")
+        .execute(
+            "call_2",
+            json!({"to": "worker", "message": "now the tests"}),
             CancellationToken::new(),
             None,
         )
@@ -1400,7 +1427,7 @@ async fn list_agents_lists_name_id_type_and_status_in_pages() {
     let all = registry.list();
     assert_eq!(
         agents[0],
-        json!({"name": "agent 0", "id": all[0].id, "type": "general-purpose", "status": "completed"})
+        json!({"id": all[0].id, "description": "agent 0", "type": "general-purpose", "status": "completed"})
     );
     assert_eq!(page["nextCursor"], PAGE_SIZE.to_string());
     let second = tool
@@ -1415,7 +1442,7 @@ async fn list_agents_lists_name_id_type_and_status_in_pages() {
     let page: Value = serde_json::from_str(&second.output_text()).unwrap();
     let agents = page["agents"].as_array().unwrap();
     assert_eq!(agents.len(), 5);
-    assert_eq!(agents[4]["name"], format!("agent {}", count - 1));
+    assert_eq!(agents[4]["description"], format!("agent {}", count - 1));
     assert!(page.get("nextCursor").is_none());
     let bad = tool
         .execute(
@@ -1471,11 +1498,11 @@ async fn an_interrupt_stops_the_agent_the_turn_waits_for_and_spares_background_o
         .unwrap();
 
     let registry = fixture.registry();
-    let find = |name: &str| {
+    let find = |description: &str| {
         registry
             .list()
             .into_iter()
-            .find(|agent| agent.name == name)
+            .find(|agent| agent.description == description)
             .unwrap()
     };
     assert_eq!(find("Waited").status, TaskStatus::Stopped);
@@ -1512,24 +1539,33 @@ async fn an_interrupt_stops_the_agent_the_turn_waits_for_and_spares_background_o
     assert!(!session.has_queued_entries());
 }
 
+/// A background agent's task has the agent's name while the agent is the
+/// newest that was given it, so `TaskStop` stops that one by the name; an
+/// earlier agent of the name is stopped by its id, and any agent by the
+/// description of its call while no other running task shares it.
 #[tokio::test]
 async fn a_background_agent_is_stopped_by_its_name() {
     let fixture = fixture(vec![
         ("first", vec![None]),
         ("second", vec![None]),
         ("third", vec![None]),
+        ("fourth", vec![None]),
     ]);
     let session = fixture.session.clone();
     let registry = fixture.registry();
     let mut ids = Vec::new();
-    for (name, prompt) in [
-        ("Sleeper", "first"),
-        ("Sleeper", "second"),
-        ("Third", "third"),
+    for (name, description, prompt) in [
+        (Some("sleeper"), "Sleep", "first"),
+        (Some("sleeper"), "Sleep", "second"),
+        (Some("third"), "Wait", "third"),
+        (None, "Unnamed", "fourth"),
     ] {
         let started = registry
             .start(
-                request(name, prompt, true),
+                AgentRequest {
+                    name: name.map(str::to_string),
+                    ..request(description, prompt, true)
+                },
                 "call",
                 CancellationToken::new(),
             )
@@ -1538,17 +1574,22 @@ async fn a_background_agent_is_stopped_by_its_name() {
         let crate::agents::registry::Started::Background(agent) = started else {
             panic!("a background agent");
         };
+        assert_eq!(agent.name.as_deref(), name);
         ids.push(agent.id);
     }
-    // The task has the agent's name while no other running task has it.
-    let names: Vec<Option<String>> = ids
-        .iter()
-        .map(|id| session.background_tasks().find(id).unwrap().name)
-        .collect();
+    // The name passed from the first agent's task to the second's.
+    let task = |id: &str| session.background_tasks().find(id).unwrap();
+    let names: Vec<Option<String>> = ids.iter().map(|id| task(id).name).collect();
     assert_eq!(
         names,
-        [Some("Sleeper".to_string()), None, Some("Third".to_string())]
+        [
+            None,
+            Some("sleeper".to_string()),
+            Some("third".to_string()),
+            None
+        ]
     );
+    assert_eq!(task(&ids[0]).description, "Sleep");
 
     let stop = TaskStopTool::new(Arc::downgrade(&session));
     let stop_named = |name: &'static str| {
@@ -1559,33 +1600,27 @@ async fn a_background_agent_is_stopped_by_its_name() {
             None,
         )
     };
-    // Two running agents share the name: stopping one of them by it would
-    // be a guess.
-    let refused = stop_named("Sleeper").await.unwrap_err().to_string();
-    assert_eq!(
-        refused,
-        "Several running background tasks are named 'Sleeper'; give the id of one of them."
-    );
-    session.stop_task(&ids[0]).unwrap();
-    // Once the first one has ended, the name names the one that runs.
-    let stopped = stop_named("Sleeper").await.unwrap();
+    // The name names the newest agent that was given it.
+    let stopped = stop_named("sleeper").await.unwrap();
     assert_eq!(
         stopped.output_text(),
-        format!("Stopped the agent task {} (Sleeper).", ids[1])
+        format!("Stopped the agent task {} (Sleep).", ids[1])
     );
-    let stopped = session.stop_task("Third").unwrap();
+    assert!(task(&ids[0]).status.is_running());
+    // The earlier one is stopped by the description of its call, now that
+    // it is the one running task with it, or by its id.
+    let stopped = stop_named("Sleep").await.unwrap();
+    assert_eq!(
+        stopped.output_text(),
+        format!("Stopped the agent task {} (Sleep).", ids[0])
+    );
+    let stopped = session.stop_task("third").unwrap();
     assert_eq!(stopped.id, ids[2]);
-    let status = |id: &str| {
-        session
-            .tasks()
-            .into_iter()
-            .find(|task| task.id == id)
-            .unwrap()
-            .status
-    };
-    assert_eq!(status(&ids[0]), TaskStatus::Stopped);
-    assert_eq!(status(&ids[1]), TaskStatus::Stopped);
-    assert_eq!(status(&ids[2]), TaskStatus::Stopped);
+    let stopped = session.stop_task("Unnamed").unwrap();
+    assert_eq!(stopped.id, ids[3]);
+    for id in &ids {
+        assert_eq!(task(id).status, TaskStatus::Stopped);
+    }
     session.stop_background_tasks();
 }
 
@@ -1597,25 +1632,25 @@ async fn the_agent_tools_of_one_answer_take_effect_in_its_order() {
     let mut answer = tool_call(
         "a1",
         "Agent",
-        json!({"description": "Alpha", "prompt": "alpha task", "run_in_background": true}),
+        json!({"description": "Alpha", "name": "alpha", "prompt": "alpha task", "run_in_background": true}),
     );
     for (id, name, arguments) in [
         (
             "s1",
             "SendMessage",
-            json!({"to": "Alpha", "message": "MSG-1"}),
+            json!({"to": "alpha", "message": "MSG-1"}),
         ),
         (
             "s2",
             "SendMessage",
-            json!({"to": "Alpha", "message": "MSG-2"}),
+            json!({"to": "alpha", "message": "MSG-2"}),
         ),
         (
             "a2",
             "Agent",
-            json!({"description": "Beta", "prompt": "beta task", "run_in_background": true}),
+            json!({"description": "Beta", "name": "beta", "prompt": "beta task", "run_in_background": true}),
         ),
-        ("t1", "TaskStop", json!({"task_id": "Beta"})),
+        ("t1", "TaskStop", json!({"task_id": "beta"})),
         ("l1", "ListAgents", json!({})),
     ] {
         answer
@@ -1657,7 +1692,7 @@ async fn the_agent_tools_of_one_answer_take_effect_in_its_order() {
     }
     assert!(results["t1"].1.contains("(Beta)"), "{}", results["t1"].1);
     assert!(
-        results["l1"].1.contains("Alpha") && results["l1"].1.contains("Beta"),
+        results["l1"].1.contains("alpha") && results["l1"].1.contains("beta"),
         "{}",
         results["l1"].1
     );
@@ -1681,13 +1716,13 @@ async fn the_agent_tools_of_one_answer_take_effect_in_its_order() {
 /// agent is stopped when `TaskStop` answers, and the message resumes it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_message_after_a_stop_in_one_answer_resumes_the_stopped_agent() {
-    let mut answer = tool_call("t1", "TaskStop", json!({"task_id": "X"}));
+    let mut answer = tool_call("t1", "TaskStop", json!({"task_id": "x"}));
     answer
         .content
         .push(super_ai::ContentBlock::ToolCall(super_ai::ToolCall {
             id: "s1".into(),
             name: "SendMessage".into(),
-            arguments: json!({"to": "X", "message": "NEW-ORDERS"}),
+            arguments: json!({"to": "x", "message": "NEW-ORDERS"}),
             thought_signature: None,
         }));
     let fixture = fixture(vec![
@@ -1697,7 +1732,7 @@ async fn a_message_after_a_stop_in_one_answer_resumes_the_stopped_agent() {
                 Some(tool_call(
                     "a1",
                     "Agent",
-                    json!({"description": "X", "prompt": "x task", "run_in_background": true}),
+                    json!({"description": "X", "name": "x", "prompt": "x task", "run_in_background": true}),
                 )),
                 Some(tool_call("g1", "Gate", json!({}))),
                 Some(answer),
@@ -1801,6 +1836,7 @@ async fn with_forks_and_agent_teams_the_agent_tools_have_the_whole_interface_and
                 "description",
                 "prompt",
                 "subagent_type",
+                "name",
                 "model",
                 "effort",
                 "run_in_background",
@@ -1861,6 +1897,12 @@ async fn without_forks_and_agent_teams_the_agent_tools_show_the_texts_for_that()
                 "{name}"
             );
         }
+        // `name` is not shown, and a call may give it all the same.
+        assert!(schema["properties"].get("name").is_none());
+        assert_eq!(
+            agent.accepted_parameters()["properties"]["name"],
+            json!({"type": "string", "description": prompt_todo("Agent.param.name")})
+        );
         // `SendMessage` and `ListAgents` have the texts of their own slots.
         assert_eq!(send.description(), own("SendMessage.description"));
         assert_eq!(parameter_names(send), ["message", "summary", "to"]);
@@ -1894,8 +1936,14 @@ async fn without_forks_and_agent_teams_the_agent_tools_show_the_texts_for_that()
     );
     assert_eq!(send.description(), own("SendMessage.description"));
     assert_eq!(list.description(), own("ListAgents.description"));
+    assert!(agent.parameters()["properties"].get("name").is_none());
     fixture.session.update_settings(with_agent_teams());
     assert_eq!(agent.description(), texts::agent_description(false));
+    assert_eq!(
+        agent.parameters()["properties"]["name"]["description"],
+        prompt_todo("Agent.param.name")
+    );
+    assert_eq!(agent.parameters(), agent.accepted_parameters());
     assert_eq!(send.description(), prompt_todo("SendMessage.description"));
     assert_eq!(
         parameter_names(send),
@@ -2338,34 +2386,122 @@ async fn send_message_refuses_what_it_cannot_do() {
         refuse(json!({"to": "nobody", "message": "m"})).await,
         "No agent of this session has the id or name 'nobody'; ListAgents lists them."
     );
-    // Two agents with one name are told apart by id.
-    let fixture = fixture_with(|_| Vec::new(), vec![("quick", vec![Some(text("ok")); 2])]);
+}
+
+/// What a name may be: letters, digits, underscores and hyphens, starting
+/// with a letter or a digit, at most 64 characters, no word that addresses
+/// something else, and nothing that looks like an agent's id.
+#[tokio::test]
+async fn an_agent_is_given_only_a_name_that_can_address_it() {
+    let fixture = fixture(vec![("quick", vec![Some(text("ok")); 8])]);
+    let start = |name: &str| {
+        let registry = fixture.registry();
+        let request = named(name, "Work", "quick", false);
+        async move {
+            match registry
+                .start(request, "call", CancellationToken::new())
+                .await
+            {
+                Ok(_) => Ok(registry.list().pop().unwrap()),
+                Err(error) => Err(error.to_string()),
+            }
+        }
+    };
+    for name in [
+        "two words",
+        "-lead",
+        "_x",
+        "dot.ted",
+        "größer",
+        "a/b",
+        "x [3fa9c1]",
+    ] {
+        assert_eq!(
+            start(name).await.unwrap_err(),
+            format!(
+                "name '{name}' cannot name an agent; use letters, digits, underscores and hyphens, and start with a letter or a digit."
+            )
+        );
+    }
+    assert_eq!(
+        start(&"n".repeat(65)).await.unwrap_err(),
+        "name has 65 characters, and an agent's name has at most 64; give a shorter one."
+    );
+    for name in ["main", "Main"] {
+        assert_eq!(
+            start(name).await.unwrap_err(),
+            format!(
+                "name '{name}' is reserved: 'main' addresses the main conversation; choose another name."
+            )
+        );
+    }
+    assert_eq!(
+        start("a1b2c3d4e").await.unwrap_err(),
+        "name 'a1b2c3d4e' looks like an agent's id (a and eight letters or digits); choose another name."
+    );
+    // Nothing was started for a name that was refused.
+    assert!(fixture.registry().list().is_empty());
+    for name in ["worker", "9lives", "x_y-z", "A1b2c3d4e", "a1b2c3d4"] {
+        assert_eq!(start(name).await.unwrap().name.as_deref(), Some(name));
+    }
+    assert_eq!(
+        start(&"n".repeat(64)).await.unwrap().name,
+        Some("n".repeat(64))
+    );
+    // A name of spaces is no name, like none.
+    assert_eq!(start("  ").await.unwrap().name, None);
+    // The name is given as it was written, without the spaces around it.
+    assert_eq!(start(" lead ").await.unwrap().name.as_deref(), Some("lead"));
+}
+
+/// A name several agents were given names the newest of them; the earlier
+/// ones keep it in what clients see and are reached by their ids.
+#[tokio::test]
+async fn a_name_addresses_the_newest_agent_that_was_given_it() {
+    let fixture = fixture_with(|_| Vec::new(), vec![("quick", vec![Some(text("ok")); 4])]).quiet();
+    let registry = fixture.registry();
     for _ in 0..2 {
-        fixture
-            .registry()
+        registry
             .start(
-                request("Same", "quick", false),
+                named("same", "Work", "quick", false),
                 "call",
                 CancellationToken::new(),
             )
             .await
             .unwrap();
     }
-    let refused = fixture
-        .tool("SendMessage")
-        .execute(
-            "call",
-            json!({"to": "Same", "message": "m"}),
-            CancellationToken::new(),
-            None,
-        )
-        .await
-        .err()
-        .unwrap();
-    assert_eq!(
-        refused.to_string(),
-        "Several agents of this session are named 'Same'; give the id of one of them."
-    );
+    let agents = registry.list();
+    assert_eq!(agents[0].name, agents[1].name);
+    assert_eq!(registry.find("same").unwrap().id, agents[1].id);
+    assert_eq!(registry.find(&agents[0].id).unwrap().id, agents[0].id);
+    let send = fixture.tool("SendMessage");
+    let reached = |to: String| {
+        let send = send.clone();
+        async move {
+            send.execute(
+                "call",
+                json!({"to": to, "message": "m"}),
+                CancellationToken::new(),
+                None,
+            )
+            .await
+            .unwrap()
+            .details["to"]
+                .clone()
+        }
+    };
+    assert_eq!(reached("same".into()).await, json!(agents[1].id));
+    assert_eq!(reached(agents[0].id.clone()).await, json!(agents[0].id));
+    // The earlier agent's resumed run does not take the name back: the
+    // task of the newest agent of the name has it.
+    let task = |id: &str| fixture.session.background_tasks().find(id).unwrap();
+    assert_eq!(task(&agents[1].id).name.as_deref(), Some("same"));
+    assert_eq!(task(&agents[0].id).name, None);
+    let session = fixture.session.clone();
+    eventually("both runs end", || {
+        session.tasks().iter().all(|task| !task.status.is_running())
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -2380,7 +2516,7 @@ async fn a_new_conversation_forgets_the_agents_and_stops_the_running_ones() {
         )
         .await
         .unwrap();
-    let child = registry.session_of("Held").unwrap();
+    let child = registry.session_of(&registry.list()[0].id).unwrap();
     let seen = fixture.seen.clone();
     eventually("the agent asks", || seen.count("hold") == 1).await;
     fixture
@@ -2452,7 +2588,7 @@ async fn turning_subagents_off_stops_the_running_agents() {
         )
         .await
         .unwrap();
-    let child = registry.session_of("Held").unwrap();
+    let child = registry.session_of(&registry.list()[0].id).unwrap();
     let seen = fixture.seen.clone();
     eventually("the agent asks", || seen.count("hold") == 1).await;
     let mut off = fixture.session.settings();

@@ -868,7 +868,9 @@ async fn a_skill_that_asks_for_it_runs_in_an_agent_the_turn_waits_for() {
     let agents = session.agent_registry().unwrap().list();
     assert_eq!(agents.len(), 1);
     let agent = &agents[0];
-    assert_eq!(agent.name, "audit");
+    // Named after the skill, which also says what it does.
+    assert_eq!(agent.name.as_deref(), Some("audit"));
+    assert_eq!(agent.description, "audit");
     assert_eq!(agent.agent_type, "general-purpose");
     assert!(!agent.background);
     assert_eq!(agent.status, TaskStatus::Completed);
@@ -919,7 +921,7 @@ async fn a_background_skill_answers_with_its_agent_and_is_announced_with_a_notic
     // The call returned at once with the agent's name and id.
     assert_eq!(fixture.seen.count("main"), 2);
     let agent = session.agent_registry().unwrap().list().pop().unwrap();
-    assert_eq!(agent.name, "survey");
+    assert_eq!(agent.name.as_deref(), Some("survey"));
     assert_eq!(agent.agent_type, "Explore");
     assert!(agent.background);
     let result = last_tool_result(&fixture.seen.of("main")[1].context);
@@ -2051,8 +2053,13 @@ async fn a_workflows_agents_are_agents_of_the_session_for_storage_and_clients() 
         );
     }
     // Named by the script's label, else by its task name.
-    assert_eq!(agents[0].name, "Look");
-    assert!(agents[1].name.starts_with("wf_"), "{}", agents[1].name);
+    assert_eq!(agents[0].name.as_deref(), Some("Look"));
+    assert_eq!(agents[0].description, "Look");
+    assert!(
+        agents[1].description.starts_with("wf_"),
+        "{}",
+        agents[1].description
+    );
     assert_eq!(
         serde_json::to_value(&agents[0]).unwrap()["origin"],
         json!({"kind": "workflow", "runId": run.run_id})
@@ -2116,7 +2123,7 @@ async fn a_workflows_agents_are_agents_of_the_session_for_storage_and_clients() 
     let rebuilt = loaded.agent_registry().unwrap().list();
     assert_eq!(rebuilt.len(), 2);
     assert_eq!(rebuilt[0].id, agents[0].id);
-    assert_eq!(rebuilt[0].name, "Look");
+    assert_eq!(rebuilt[0].name.as_deref(), Some("Look"));
     assert_eq!(rebuilt[0].origin, origin);
     assert_eq!(rebuilt[0].agent_type, "workflow");
     assert_eq!(rebuilt[0].status, TaskStatus::Completed);

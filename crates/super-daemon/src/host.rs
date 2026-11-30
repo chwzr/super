@@ -940,7 +940,7 @@ mod tests {
         assert!(agents.success, "{:?}", agents.error);
         let agents = agents.data.unwrap()["agents"].clone();
         assert_eq!(agents[0]["id"], "a1b2c3d4e");
-        assert_eq!(agents[0]["name"], "Check");
+        assert_eq!(agents[0]["description"], "Check");
         assert_eq!(agents[0]["type"], "Explore");
         assert_eq!(agents[0]["status"], "completed");
         assert_eq!(fixture.host.list(None).await.len(), 1);

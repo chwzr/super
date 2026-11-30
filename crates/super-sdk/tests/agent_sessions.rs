@@ -146,7 +146,9 @@ async fn a_sessions_agents_are_listed_read_and_sent_like_sessions() {
     let agent = &listed["agents"][0];
     assert_eq!(agent["id"], json!(id));
     assert_eq!(agent["path"], json!(id));
-    assert_eq!(agent["name"], "Count");
+    // Its call gave it a description and no name.
+    assert_eq!(agent["description"], "Count");
+    assert!(agent.get("name").is_none(), "{agent}");
     assert_eq!(agent["type"], "general-purpose");
     assert_eq!(agent["status"], "completed");
     assert_eq!(agent["background"], false);

@@ -112,14 +112,14 @@ async fn a_client_follows_an_agents_events_live_by_its_path() {
             .then(vec![MockTurn::ToolCall {
                 id: "call_1".into(),
                 name: "Agent".into(),
-                arguments: json!({"description": "Count", "prompt": "count the files", "run_in_background": false}),
+                arguments: json!({"description": "Count", "name": "counter", "prompt": "count the files", "run_in_background": false}),
             }])
             .then(vec![MockTurn::Text("three files".into())])
             .then(vec![MockTurn::Text("done".into())])
             .then(vec![MockTurn::ToolCall {
                 id: "call_2".into(),
                 name: "SendMessage".into(),
-                arguments: json!({"to": "Count", "message": "count again"}),
+                arguments: json!({"to": "counter", "message": "count again"}),
             }])
             .then(vec![MockTurn::Text("ok".into())]),
     )
@@ -184,7 +184,8 @@ async fn a_client_follows_an_agents_events_live_by_its_path() {
     app.read_until(|v| v["type"] == "agent_settled").await;
     let listed = app.call(json!({"type": "get_agents"})).await;
     let agent = listed["data"]["agents"][0].clone();
-    assert_eq!(agent["name"], "Count", "{listed}");
+    assert_eq!(agent["description"], "Count", "{listed}");
+    assert_eq!(agent["name"], "counter", "{listed}");
     let path = agent["path"].as_str().unwrap().to_string();
 
     let unknown = app
