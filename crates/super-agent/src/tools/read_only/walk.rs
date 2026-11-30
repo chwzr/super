@@ -170,6 +170,13 @@ impl<'source> Walk<'source> {
         {
             return Err(Refused);
         }
+        // Between backticks the shell takes a backslash out in front of
+        // `$`, a backtick and a backslash before it reads the command. The
+        // tree shows the text as written, so what it gives as a word the
+        // shell may run.
+        if parts.first().is_some_and(|open| open.kind() == "`") && self.text(node).contains('\\') {
+            return Err(Refused);
+        }
         let mut inside = variables.clone();
         let first = self.commands.len();
         let mut holds_a_statement = false;
@@ -342,6 +349,17 @@ mod tests {
         );
         assert_eq!(walked(r#"echo "ab$(ls $QZX)""#), Err(Refused));
         assert_eq!(walked(r#"echo "ab$(< a.txt)""#), Err(Refused));
+    }
+
+    #[test]
+    fn a_backslash_between_backticks_is_refused() {
+        assert!(walked("echo \"ab`echo hi`\"").is_ok());
+        // The shell runs `rm a.txt` in both: it reads the inner backticks
+        // and the `$(` without their backslashes.
+        assert_eq!(walked("echo \"ab`echo \\`rm a.txt\\``\""), Err(Refused));
+        assert_eq!(walked("echo \"ab`echo \"\\$(rm a.txt)\"`\""), Err(Refused));
+        assert_eq!(walked("echo \"ab`echo a\\\\b`\""), Err(Refused));
+        assert!(walked("echo \"ab$(echo a\\\\b)\"").is_ok());
     }
 
     #[test]
