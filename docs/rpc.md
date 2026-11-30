@@ -300,8 +300,9 @@ a task of kind `agent`.
 A monitor (`kind: "monitor"`) also reaches the agent while it runs: each of
 its events is a `custom` message with `customType: "monitor_event"`, queued
 and delivered the way a notice is. Its `details` carry the `task`, the
-`event` (the lines of the event) and `omittedLines` (lines left out of a
-long event, which are in the task's output file). Show it as a notice too.
+`event` (the lines of the event), `omittedLines` (lines left out of a
+long event) and `omittedCharacters` (characters cut from a line longer than
+10,000; both are in the task's output file). Show it as a notice too.
 
 A message between agents (`SendMessage`) is a `custom` message with
 `customType: "agent_message"`, queued and delivered the same way. Its

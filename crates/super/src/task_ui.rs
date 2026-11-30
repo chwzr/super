@@ -449,7 +449,7 @@ mod tests {
             .register(TaskSpec::new(TaskKind::Monitor, "watch the log"))
             .unwrap();
         let task = session.tasks().pop().unwrap();
-        let event = super_coding::monitor_event(&task, "error: disk full\nretrying", 0);
+        let event = super_coding::monitor_event(&task, "error: disk full\nretrying", 0, 0);
         assert_eq!(
             background_line(&event).unwrap(),
             format!("monitor {} · error: disk full (+1 lines)", handle.id())

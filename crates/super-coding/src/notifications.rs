@@ -217,13 +217,37 @@ pub fn task_notification(task: &TaskInfo, outcome: &TaskOutcome) -> AgentMessage
 /// `<task-notification>` block with the status `running`, the monitor's
 /// description as the summary and the event's lines in `<event>`. When the
 /// monitor left lines out of the event to keep it short, `<omitted-lines>`
-/// says how many. Its details carry the task and the event for clients.
-pub fn monitor_event(task: &TaskInfo, event: &str, omitted_lines: usize) -> AgentMessage {
+/// says how many, and when it cut a line that was too long,
+/// `<omitted-characters>` says how many characters went. Its details carry
+/// the task and the event for clients.
+pub fn monitor_event(
+    task: &TaskInfo,
+    event: &str,
+    omitted_lines: usize,
+    omitted_characters: usize,
+) -> AgentMessage {
     let mut block = Block::new(task, "running", &task.description);
     block.element("event", event);
     if omitted_lines > 0 {
         block.element("omitted-lines", &omitted_lines.to_string());
     }
+    if omitted_characters > 0 {
+        block.element("omitted-characters", &omitted_characters.to_string());
+    }
+    monitor_message(
+        block,
+        json!({
+            "task": task,
+            "event": event,
+            "omittedLines": omitted_lines,
+            "omittedCharacters": omitted_characters,
+        }),
+    )
+}
+
+/// A message of type [`MONITOR_EVENT`]: the `Notification.monitor_event`
+/// placeholder, a line break and `block`.
+fn monitor_message(block: Block, details: serde_json::Value) -> AgentMessage {
     let text = format!(
         "{}\n{}",
         super_agent::placeholder::prompt_todo("Notification.monitor_event"),
@@ -233,7 +257,7 @@ pub fn monitor_event(task: &TaskInfo, event: &str, omitted_lines: usize) -> Agen
         custom_type: MONITOR_EVENT.into(),
         content: UserContent::Text(text),
         display: true,
-        details: Some(json!({"task": task, "event": event, "omittedLines": omitted_lines})),
+        details: Some(details),
         timestamp: super_ai::now_ms(),
     })
 }
@@ -442,7 +466,7 @@ mod tests {
         monitor.kind = TaskKind::Monitor;
         monitor.status = TaskStatus::Running;
         monitor.description = "watch the <log>".into();
-        let message = monitor_event(&monitor, "error: a < b\nerror: c", 0);
+        let message = monitor_event(&monitor, "error: a < b\nerror: c", 0, 0);
         assert!(is_monitor_event(&message));
         assert!(!is_task_notification(&message));
         assert_eq!(notified_task(&message), None);
@@ -459,10 +483,26 @@ mod tests {
         );
         let converted = super_agent::convert_to_llm(std::slice::from_ref(&message));
         assert!(matches!(converted.as_slice(), [super_ai::Message::User(_)]));
-        let shortened = text(&monitor_event(&monitor, "first", 12));
+        let shortened = text(&monitor_event(&monitor, "first", 12, 0));
         assert!(shortened.ends_with(
             "<event>first</event>\n<omitted-lines>12</omitted-lines>\n</task-notification>"
         ));
+        // A line that was cut says how many characters went.
+        let cut = monitor_event(&monitor, "first", 2, 340);
+        assert!(text(&cut).ends_with(
+            "<event>first</event>\n<omitted-lines>2</omitted-lines>\n<omitted-characters>340</omitted-characters>\n</task-notification>"
+        ));
+        let AgentMessage::Custom(custom) = &cut else {
+            unreachable!()
+        };
+        let details = custom.details.as_ref().unwrap();
+        assert_eq!(details["omittedLines"], 2);
+        assert_eq!(details["omittedCharacters"], 340);
+        let whole = text(&monitor_event(&monitor, "first", 0, 0));
+        assert!(
+            whole.ends_with("<event>first</event>\n</task-notification>"),
+            "{whole}"
+        );
     }
 
     #[test]

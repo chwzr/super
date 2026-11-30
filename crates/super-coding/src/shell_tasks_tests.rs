@@ -309,6 +309,40 @@ async fn a_monitor_with_too_many_events_is_stopped_with_a_notice() {
     assert!(!marker.exists(), "the script was not stopped");
 }
 
+/// A long line is cut, and its event says by how many characters.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_event_says_how_many_characters_of_a_long_line_were_cut() {
+    let directory = tempfile::tempdir().unwrap();
+    let session = quiet_session(directory.path());
+    let seen = Mutex::new(Vec::new());
+    let tool = monitor(&session, quick_limits());
+    let result = call(
+        &tool,
+        "call_long",
+        json!({"description": "Long line", "timeout_ms": 10_000, "command": "head -c 12000 /dev/zero | tr '\\0' x; echo"}),
+    )
+    .await
+    .unwrap();
+    let id = result.details["taskId"].as_str().unwrap().to_string();
+    notice_of(&session, &seen, &id).await;
+    let messages = collect(&session, &seen);
+    assert_eq!(events_of(&messages), ["x".repeat(10_000)]);
+    let AgentMessage::Custom(event) = &messages[0] else {
+        unreachable!()
+    };
+    assert!(
+        event
+            .content
+            .as_text()
+            .contains("</event>\n<omitted-characters>2000</omitted-characters>\n")
+    );
+    assert_eq!(event.details.as_ref().unwrap()["omittedCharacters"], 2000);
+    // The whole line is in the output file.
+    let output = std::fs::read_to_string(result.details["outputFile"].as_str().unwrap()).unwrap();
+    assert_eq!(output.trim_end().len(), 12_000);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_monitor_ends_at_its_time_limit_with_one_notice() {

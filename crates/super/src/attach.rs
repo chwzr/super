@@ -1201,6 +1201,7 @@ mod tests {
             &task(super_coding::TaskKind::Monitor, "watch the log"),
             "error: disk full\nretrying",
             0,
+            0,
         );
         assert_eq!(
             background_text(&wire(&event)).unwrap(),

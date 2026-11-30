@@ -50,8 +50,9 @@ pub const GROUP_WINDOW: Duration = Duration::from_millis(200);
 pub const MAX_EVENTS: usize = 60;
 /// The window [`MAX_EVENTS`] counts in.
 pub const EVENT_WINDOW: Duration = Duration::from_secs(60);
-/// The most characters of lines one event carries; the rest of its lines
-/// are counted in `<omitted-lines>` and are in the output file.
+/// The most characters of lines one event carries. The rest of its lines
+/// are counted in `<omitted-lines>`, what is cut from a line longer than
+/// this in `<omitted-characters>`, and all of it is in the output file.
 pub const MAX_EVENT_CHARS: usize = 10_000;
 /// A line longer than this is cut into lines of this many bytes.
 const MAX_LINE_BYTES: usize = 16 * 1024;
@@ -583,7 +584,7 @@ impl Events {
             return Err(TooManyEvents);
         }
         self.delivered.push_back(now);
-        let (event, omitted) = event_text(&lines);
+        let event = event_text(&lines);
         let Some(session) = self.session.upgrade() else {
             return Ok(());
         };
@@ -597,7 +598,15 @@ impl Events {
         if let Some(last) = lines.last() {
             handle.set_progress(Some(last.chars().take(120).collect()));
         }
-        session.queue_entry(monitor_event(&task, &event, omitted), Priority::Next);
+        session.queue_entry(
+            monitor_event(
+                &task,
+                &event.text,
+                event.omitted_lines,
+                event.omitted_characters,
+            ),
+            Priority::Next,
+        );
         Ok(())
     }
 
@@ -628,29 +637,46 @@ impl Events {
     }
 }
 
+/// The text of one event and what was left out of it.
+#[derive(Debug, PartialEq, Eq)]
+struct EventText {
+    text: String,
+    /// Lines that did not fit.
+    omitted_lines: usize,
+    /// Characters cut from a line longer than [`MAX_EVENT_CHARS`].
+    omitted_characters: usize,
+}
+
 /// The text of one event: its lines, as many as fit in
-/// [`MAX_EVENT_CHARS`], and how many were left out.
-fn event_text(lines: &[String]) -> (String, usize) {
-    let mut text = String::new();
+/// [`MAX_EVENT_CHARS`], how many lines were left out, and how many
+/// characters were cut from a line that alone is longer than that.
+fn event_text(lines: &[String]) -> EventText {
+    let mut event = EventText {
+        text: String::new(),
+        omitted_lines: 0,
+        omitted_characters: 0,
+    };
     let mut chars = 0;
     for (index, line) in lines.iter().enumerate() {
         let length = line.chars().count();
         if index > 0 && chars + 1 + length > MAX_EVENT_CHARS {
-            return (text, lines.len() - index);
+            event.omitted_lines = lines.len() - index;
+            break;
         }
         if index > 0 {
-            text.push('\n');
+            event.text.push('\n');
             chars += 1;
         }
         if length > MAX_EVENT_CHARS {
-            text.extend(line.chars().take(MAX_EVENT_CHARS));
+            event.text.extend(line.chars().take(MAX_EVENT_CHARS));
+            event.omitted_characters = length - MAX_EVENT_CHARS;
             chars += MAX_EVENT_CHARS;
         } else {
-            text.push_str(line);
+            event.text.push_str(line);
             chars += length;
         }
     }
-    (text, 0)
+    event
 }
 
 /// Bytes of output cut into lines.
@@ -716,14 +742,22 @@ mod tests {
             "c".repeat(2_000),
             "d".into(),
         ];
-        let (text, omitted) = event_text(&lines);
+        let event = event_text(&lines);
         assert_eq!(
-            text,
+            event.text,
             format!("{}\n{}", "a".repeat(6_000), "b".repeat(3_000))
         );
-        assert_eq!(omitted, 2);
-        let (text, omitted) = event_text(&["x".repeat(MAX_EVENT_CHARS + 5)]);
-        assert_eq!(text.len(), MAX_EVENT_CHARS);
-        assert_eq!(omitted, 0);
+        assert_eq!((event.omitted_lines, event.omitted_characters), (2, 0));
+        // A line that alone is too long is cut, and the event says by how
+        // many characters; the lines after it do not fit.
+        let event = event_text(&["x".repeat(MAX_EVENT_CHARS + 5)]);
+        assert_eq!(event.text.len(), MAX_EVENT_CHARS);
+        assert_eq!((event.omitted_lines, event.omitted_characters), (0, 5));
+        let event = event_text(&["é".repeat(MAX_EVENT_CHARS + 340), "next".into()]);
+        assert_eq!(event.text.chars().count(), MAX_EVENT_CHARS);
+        assert_eq!((event.omitted_lines, event.omitted_characters), (1, 340));
+        let event = event_text(&["short".to_string(), "x".repeat(MAX_EVENT_CHARS + 5)]);
+        assert_eq!(event.text, "short");
+        assert_eq!((event.omitted_lines, event.omitted_characters), (1, 0));
     }
 }
