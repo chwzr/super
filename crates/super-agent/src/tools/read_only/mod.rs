@@ -148,24 +148,66 @@ pub(crate) fn length(text: &str) -> usize {
 /// [`SESSION_NAMES`], is not read-only. `home` is the user's home folder,
 /// which the walk puts in for a `$HOME` the scan of the line cannot see.
 pub fn check(command: &str, shell: Shell, environment: &HashSet<String>, home: &Path) -> ReadOnly {
+    examine(command, shell, environment, home).0
+}
+
+/// Whether `command` only reads and leaves the shell in its folder: it is
+/// read-only by [`check`], and none of its single commands is `cd`,
+/// `pushd`, `popd` or `chdir`, wherever in the line it stands. Such a
+/// command may run at the same time as others; after one that changes the
+/// folder the next command must see where the shell is.
+pub fn reads_in_place(
+    command: &str,
+    shell: Shell,
+    environment: &HashSet<String>,
+    home: &Path,
+) -> bool {
+    let (answer, changes_folder) = examine(command, shell, environment, home);
+    answer.is_read_only() && !changes_folder
+}
+
+/// The answer of the check, and whether one of the commands the walk
+/// collected changes the shell's folder.
+fn examine(
+    command: &str,
+    shell: Shell,
+    environment: &HashSet<String>,
+    home: &Path,
+) -> (ReadOnly, bool) {
+    let not_followed = (ReadOnly::no(None, 0), false);
     if !matches!(shell.kind, ShellKind::Posix | ShellKind::Fish) {
-        return ReadOnly::no(None, 0);
+        return not_followed;
     }
     if length(command) > MAX_LENGTH {
-        return ReadOnly::no(None, 0);
+        return not_followed;
     }
     // A line the parser gives no tree for counts as followed, with no
     // command in it, and so does not pass.
     let Some(parsed) = tree::parse(command) else {
-        return ReadOnly::no(None, 0);
+        return not_followed;
     };
     let root = parsed.root_node();
     if shell.kind == ShellKind::Fish && fish_reads_it_differently(root, command) {
-        return ReadOnly::no(None, 0);
+        return not_followed;
     }
     let Ok(analysis) = walk::walk(root, command, &home.to_string_lossy()) else {
-        return ReadOnly::no(None, 0);
+        return not_followed;
     };
+    let changes_folder = analysis.commands.iter().any(command::changes_folder);
+    (
+        decide(root, command, shell, environment, &analysis),
+        changes_folder,
+    )
+}
+
+/// The decision over what the walk collected of a line it could follow.
+fn decide(
+    root: tree_sitter::Node<'_>,
+    command: &str,
+    shell: Shell,
+    environment: &HashSet<String>,
+    analysis: &Analysis,
+) -> ReadOnly {
     let collected = analysis.commands.len();
     if !shell.double_brackets
         && let Some(test) = double_bracket_test(root)
@@ -176,7 +218,7 @@ pub fn check(command: &str, shell: Shell, environment: &HashSet<String>, home: &
         return ReadOnly::no(None, collected);
     }
     let scanned = scan::line(command);
-    if !line_passes(&analysis, scanned, environment) {
+    if !line_passes(analysis, scanned, environment) {
         return ReadOnly::no(None, collected);
     }
     if analysis.commands.is_empty() {
@@ -321,6 +363,44 @@ mod tests {
             bare_assignment_names: names.iter().map(|name| name.to_string()).collect(),
             ..Analysis::default()
         }
+    }
+
+    #[test]
+    fn a_line_that_changes_the_folder_reads_but_not_in_place() {
+        let in_place =
+            |line: &str| reads_in_place(line, ZSH, &environment(), Path::new("/Users/tester"));
+        assert!(in_place("ls -la"));
+        assert!(in_place("cat a.txt | head -3 && git status"));
+        for line in [
+            "cd sub",
+            "cd sub && ls",
+            "ls; cd ..",
+            "builtin cd sub",
+            "command cd sub",
+            "noglob cd sub",
+            "2>/dev/null cd sub",
+            "for f in a b; do cd sub; done",
+            "if cd sub; then ls; fi",
+            "echo \"xy$(cd sub; ls)\"",
+        ] {
+            assert!(read_only(line), "{line}");
+            assert!(!in_place(line), "{line}");
+        }
+        // A word that is no command of the line does not count.
+        assert!(in_place("ls cd"));
+        assert!(in_place("echo pushd popd chdir cd"));
+        // A line that is not read-only is not read in place either.
+        for line in ["rm a.txt", "pushd sub", "popd", "chdir sub", "echo $HOME"] {
+            assert!(!read_only(line), "{line}");
+            assert!(!in_place(line), "{line}");
+        }
+        // And no line is, for a shell of another family.
+        assert!(!reads_in_place(
+            "ls",
+            Shell::of(Path::new("pwsh")),
+            &environment(),
+            Path::new("/Users/tester"),
+        ));
     }
 
     #[test]

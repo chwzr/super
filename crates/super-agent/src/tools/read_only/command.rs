@@ -102,6 +102,19 @@ pub(crate) fn passes(command: &Command, line: LineScan) -> bool {
     words::of_text(&command.text).map_or(0, |words| words.len()) == command.argv.len()
 }
 
+/// The commands that move the shell to another folder.
+const FOLDER_COMMANDS: [&str; 4] = ["cd", "pushd", "popd", "chdir"];
+
+/// Whether the command is one that moves the shell to another folder,
+/// also behind the wrappers a command is looked through.
+pub(crate) fn changes_folder(command: &Command) -> bool {
+    let (argv, _) = without_wrappers(&command.argv);
+    [argv.first(), command.argv.first()]
+        .into_iter()
+        .flatten()
+        .any(|name| FOLDER_COMMANDS.contains(&name.as_str()))
+}
+
 /// The redirects of a command: reading is fine, and writing only to
 /// `/dev/null` or to another descriptor. A network device as the target
 /// never passes.
@@ -409,6 +422,30 @@ mod tests {
 
     fn plain(text: &str) -> bool {
         passes(&record(text), LineScan::Plain)
+    }
+
+    #[test]
+    fn a_command_that_moves_the_shell_changes_the_folder() {
+        for text in [
+            "cd sub",
+            "cd",
+            "pushd sub",
+            "popd",
+            "chdir sub",
+            "builtin cd sub",
+            "command -p cd sub",
+            "noglob cd sub",
+            "command builtin cd sub",
+        ] {
+            assert!(changes_folder(&record(text)), "{text}");
+        }
+        for text in ["ls cd", "echo cd", "grep -n pushd a.txt", "cdx sub", "true"] {
+            assert!(!changes_folder(&record(text)), "{text}");
+        }
+        // A setting in front of the command is no word of it.
+        let mut with_setting = record("cd sub");
+        with_setting.settings.push(setting("LC_ALL", "C"));
+        assert!(changes_folder(&with_setting));
     }
 
     #[test]
