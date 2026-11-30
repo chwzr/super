@@ -5,11 +5,12 @@
 //! worktree under `.super/worktrees/` on a new branch
 //! ([`crate::worktree::create`]), starting where the `worktree.baseRef`
 //! setting says ([`crate::worktree::start_point`]). With a `path` it enters
-//! a worktree that exists: from the session's own folder one of the same
-//! repository, and from a worktree another one under `.super/worktrees/` of
-//! the same repository, leaving the earlier one as it is. Either way the
-//! session works there from then on: Bash, the file tools and the
-//! working-directory line of the system prompt use the worktree.
+//! a worktree that exists: from the session's own folder one of the
+//! session's repository or of a repository nested inside that folder, and
+//! from a worktree another one under `.super/worktrees/` of the same
+//! repository, leaving the earlier one as it is. Either way the session
+//! works there from then on: Bash, the file tools and the working-directory
+//! line of the system prompt use the worktree.
 //!
 //! `ExitWorktree` takes the session back to the folder it worked in before
 //! its first `EnterWorktree`. `keep` leaves the worktree as it is. `remove`
@@ -361,26 +362,60 @@ impl AgentTool for EnterWorktreeTool {
     }
 }
 
-/// The worktree at `path` (absolute, or relative to `folder`) when it is one
-/// of the repository `folder` is in, other than the one `folder` is in.
+/// The worktree at `path` for a session that works in its own folder
+/// `folder`: a working tree, other than the one `folder` is in, that `git
+/// worktree list` shows for the repository `folder` is in or for a
+/// repository nested inside `folder`. `folder` itself need not be in a
+/// repository.
 fn existing(folder: &Path, path: &str) -> Result<worktree::Worktree, String> {
     let target = resolved(folder, path)?;
-    let top = worktree::top(folder).map_err(|error| format!("{error}."))?;
-    if canonical(&top) == target {
-        return Err(format!(
-            "{} is the working tree this session works in already.",
-            target.display()
-        ));
+    let own = worktree::top(folder).ok();
+    if let Some(top) = &own {
+        if canonical(top) == target {
+            return Err(format!(
+                "{} is the working tree this session works in already.",
+                target.display()
+            ));
+        }
+        let listed = worktree::list(folder).map_err(|error| format!("{error}."))?;
+        if listed.iter().any(|listed| canonical(listed) == target) {
+            return worktree::describe(&target, top).map_err(|error| format!("{error}."));
+        }
     }
-    let listed = worktree::list(folder).map_err(|error| format!("{error}."))?;
-    if !listed.iter().any(|listed| canonical(listed) == target) {
-        return Err(format!(
-            "{} is not a worktree of the repository at {}; git worktree list shows its worktrees.",
+    if let Some(project) = nested_owner(folder, &target) {
+        return worktree::describe(&target, &project).map_err(|error| format!("{error}."));
+    }
+    Err(match own {
+        Some(top) => format!(
+            "{} is not a worktree of the repository at {} or of a repository inside {}; git worktree list shows a repository's worktrees.",
             target.display(),
-            top.display()
-        ));
+            top.display(),
+            folder.display()
+        ),
+        None => format!(
+            "{} is not a worktree of a repository inside {}; git worktree list shows a repository's worktrees.",
+            target.display(),
+            folder.display()
+        ),
+    })
+}
+
+/// The working tree that the commands of the repository owning `target`
+/// run in, when `target` is a working tree that repository lists and the
+/// repository lies inside `folder`.
+fn nested_owner(folder: &Path, target: &Path) -> Option<PathBuf> {
+    let listed = worktree::list(target).ok()?;
+    if !listed.iter().any(|listed| canonical(listed) == target) {
+        return None;
     }
-    worktree::describe(&target, &top).map_err(|error| format!("{error}."))
+    // git lists the repository's main working tree first, or the repository
+    // itself when it is bare.
+    let home = canonical(listed.first()?);
+    let folder = canonical(folder);
+    if home == folder || !home.starts_with(&folder) {
+        return None;
+    }
+    Some(worktree::main_tree(target).unwrap_or(home))
 }
 
 /// The worktree at `path` for a session that works in the worktree

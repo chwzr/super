@@ -669,6 +669,202 @@ async fn after_a_switch_bash_and_the_prompt_work_in_the_new_worktree() {
     assert!(first.exists());
 }
 
+/// A folder that is no repository itself and holds the repositories `a` and
+/// `b`, each with one commit, and beside it a repository `outside`.
+struct Workspace {
+    folder: PathBuf,
+    outside: PathBuf,
+    _directory: tempfile::TempDir,
+}
+
+fn workspace() -> Workspace {
+    let directory = tempfile::tempdir().unwrap();
+    let make = |path: PathBuf| {
+        std::fs::create_dir_all(&path).unwrap();
+        path.canonicalize().unwrap()
+    };
+    let folder = make(directory.path().join("workspace"));
+    for name in ["a", "b"] {
+        init_repository(&make(folder.join(name)));
+    }
+    let outside = make(directory.path().join("outside"));
+    init_repository(&outside);
+    Workspace {
+        folder,
+        outside,
+        _directory: directory,
+    }
+}
+
+/// A session started in a folder that only holds repositories enters a
+/// worktree of one of them by its path, wherever that worktree lies, and
+/// `keep` takes it back to the folder it started in.
+#[tokio::test]
+async fn from_a_folder_of_repositories_path_enters_a_worktree_of_one_of_them() {
+    let workspace = workspace();
+    let folder = &workspace.folder;
+    let a = folder.join("a");
+    let inside = crate::worktree::create(&a, "feature", None).unwrap().path;
+    // A worktree of `a` that lies outside the session's folder.
+    let away = workspace.outside.parent().unwrap().join("a-away");
+    run(
+        &a,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "away-branch",
+            &away.display().to_string(),
+        ],
+    );
+    let away = away.canonicalize().unwrap();
+    let session = session_in(folder, settings(WorktreeBaseRef::Fresh), None);
+
+    // Relative to the session's folder.
+    let entered = enter(&session, json!({"path": "a/.super/worktrees/feature"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        result_text(&entered),
+        format!(
+            "The session works in the worktree {} on the branch worktree-feature now.",
+            inside.display()
+        )
+    );
+    let state = session.worktree().unwrap();
+    assert!(!state.created);
+    assert_eq!(state.original, *folder);
+    assert_eq!(state.worktree.path, inside);
+    assert_eq!(state.worktree.project, a, "its own repository's commands");
+    assert_eq!(session.working_folder(), inside);
+    let kept = exit(&session, json!({"action": "keep"})).await.unwrap();
+    assert_eq!(
+        result_text(&kept),
+        format!(
+            "The session works in {} again. The worktree {} stays as it is.",
+            folder.display(),
+            inside.display()
+        )
+    );
+    assert_eq!(session.working_folder(), *folder);
+
+    // The repository is nested in the folder; its worktree need not be.
+    enter(&session, json!({"path": away})).await.unwrap();
+    assert_eq!(session.working_folder(), away);
+    assert_eq!(session.worktree().unwrap().worktree.branch, "away-branch");
+    // From there the session switches into a worktree under the folder of
+    // worktrees of that same repository, and goes back to where it started.
+    enter(&session, json!({"path": inside})).await.unwrap();
+    assert_eq!(session.working_folder(), inside);
+    exit(&session, json!({"action": "keep"})).await.unwrap();
+    assert_eq!(session.working_folder(), *folder);
+
+    // A nested repository's main working tree is in its list as well.
+    enter(&session, json!({"path": "b"})).await.unwrap();
+    assert_eq!(session.working_folder(), folder.join("b"));
+    assert_eq!(session.worktree().unwrap().worktree.branch, "main");
+    exit(&session, json!({"action": "keep"})).await.unwrap();
+}
+
+/// A path that neither the session's repository nor a repository nested in
+/// the session's folder lists is rejected.
+#[tokio::test]
+async fn path_rejects_what_no_repository_of_the_session_folder_lists() {
+    let workspace = workspace();
+    let folder = &workspace.folder;
+    let foreign = crate::worktree::create(&workspace.outside, "theirs", None)
+        .unwrap()
+        .path;
+    std::fs::create_dir(folder.join("a/src")).unwrap();
+    std::fs::create_dir(folder.join("plain")).unwrap();
+    let session = session_in(folder, settings(WorktreeBaseRef::Fresh), None);
+    for target in [
+        // A worktree of a repository that is not inside the folder, and that
+        // repository itself.
+        foreign.clone(),
+        workspace.outside.clone(),
+        // A folder inside a nested repository that is no working tree.
+        folder.join("a/src"),
+        // A folder in no repository, and the session's folder itself.
+        folder.join("plain"),
+        folder.clone(),
+    ] {
+        let refused = enter(&session, json!({"path": target})).await.unwrap_err();
+        assert_eq!(
+            refused,
+            format!(
+                "{} is not a worktree of a repository inside {}; git worktree list shows a repository's worktrees.",
+                target.display(),
+                folder.display()
+            )
+        );
+        assert_eq!(session.worktree(), None);
+    }
+    // Nothing is made there: the folder is no repository.
+    let refused = enter(&session, json!({"name": "new"})).await.unwrap_err();
+    assert_eq!(
+        refused,
+        format!(
+            "Could not make the worktree: {} is not in a git repository.",
+            folder.display()
+        )
+    );
+}
+
+/// A session in a repository enters a worktree of its own repository as
+/// before, and one of a repository nested inside its folder; a repository
+/// beside its folder stays out.
+#[tokio::test]
+async fn from_a_repository_path_enters_a_worktree_of_a_repository_nested_in_it() {
+    let repository = repository(false);
+    let root = &repository.root;
+    let nested = root.join("vendor/lib");
+    std::fs::create_dir_all(&nested).unwrap();
+    init_repository(&nested);
+    let theirs = crate::worktree::create(&nested, "fix", None).unwrap().path;
+    let beside = root.parent().unwrap().join("beside");
+    std::fs::create_dir(&beside).unwrap();
+    let beside = beside.canonicalize().unwrap();
+    init_repository(&beside);
+    let foreign = crate::worktree::create(&beside, "theirs", None)
+        .unwrap()
+        .path;
+    let session = session_in(root, settings(WorktreeBaseRef::Head), None);
+
+    let refused = enter(&session, json!({"path": foreign})).await.unwrap_err();
+    assert_eq!(
+        refused,
+        format!(
+            "{} is not a worktree of the repository at {root} or of a repository inside {root}; git worktree list shows a repository's worktrees.",
+            foreign.display(),
+            root = root.display()
+        )
+    );
+
+    enter(&session, json!({"path": "vendor/lib/.super/worktrees/fix"}))
+        .await
+        .unwrap();
+    let state = session.worktree().unwrap();
+    assert_eq!(state.worktree.path, theirs);
+    assert_eq!(state.worktree.branch, "worktree-fix");
+    assert_eq!(state.worktree.project, nested);
+    assert_eq!(state.original, *root);
+    // In a worktree, the same repository is the nested one: a worktree of
+    // the session's own repository is not under its folder of worktrees.
+    let mine = crate::worktree::create(root, "mine", None).unwrap().path;
+    let refused = enter(&session, json!({"path": mine})).await.unwrap_err();
+    assert!(
+        refused.contains("is not a worktree under .super/worktrees/ of the repository"),
+        "{refused}"
+    );
+    exit(&session, json!({"action": "keep"})).await.unwrap();
+    assert_eq!(session.working_folder(), *root);
+    // Back in its folder, its own repository's worktree is entered as ever.
+    enter(&session, json!({"path": mine})).await.unwrap();
+    assert_eq!(session.worktree().unwrap().worktree.project, *root);
+}
+
 #[tokio::test]
 async fn exit_keeps_or_removes_the_worktree_and_the_session_goes_back() {
     let repository = repository(false);
@@ -866,13 +1062,12 @@ async fn enter_and_exit_refuse_what_does_not_fit() {
     );
     std::fs::create_dir(root.join("plain")).unwrap();
     let plain = enter(&session, json!({"path": "plain"})).await.unwrap_err();
-    assert!(
-        plain.starts_with(&format!(
-            "{}/plain is not a worktree of the repository at {};",
-            root.display(),
-            root.display()
-        )),
-        "{plain}"
+    assert_eq!(
+        plain,
+        format!(
+            "{root}/plain is not a worktree of the repository at {root} or of a repository inside {root}; git worktree list shows a repository's worktrees.",
+            root = root.display()
+        )
     );
     let bad_name = enter(&session, json!({"name": "../up"})).await.unwrap_err();
     assert!(
