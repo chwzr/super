@@ -301,7 +301,12 @@ the advanced mode; see [Mode](#mode).
 - `subagent_type` chooses the kind of child: `general-purpose`, the default;
   `Explore` and `Plan`, which read but do not edit files and start no agents;
   and `fork`, which starts with a copy of the whole conversation, tool calls
-  and their results included, and runs on the same model and thinking level.
+  and their results included, and runs on the same model and thinking level,
+  whatever `model` and `effort` its call names. `fork` is there only while
+  `enableForkSubagents` is on in your settings or a trusted project's; it is
+  off unless you set it. While it is off, the agent is not told of the
+  type, and a call that asks for it is refused. A fork that exists goes on
+  as one when you switch the setting off.
 - More types come from Markdown files in `.super/agents/` of a trusted
   project and in `~/.super/agent/agents/`. The frontmatter gives `name`,
   `description`, `model`, `effort` and `tools`, and the text below it is the
@@ -321,6 +326,17 @@ the advanced mode; see [Mode](#mode).
 - `model` takes any model SUPER knows, and `effort` a thinking level that the
   model accepts; a call with one it does not accept fails and names the
   levels it does.
+- A child whose call and type name no model runs on the model that
+  `subagentModel` names in your settings or a trusted project's, written as
+  for `--model`, and on the model of the agent that starts it while the
+  setting is unset. A thinking level after the model's name, as in
+  `sonnet:high`, is the child's level. `inherit`, in the call, in the
+  type's file or as the setting, is the model of the agent that starts the
+  child. The agents of a dynamic workflow that name no model follow the
+  setting too; a `/loop` or `/autoresearch` job runs your own prompt and
+  stays on the session's model. A setting that names no model SUPER knows
+  fails the calls that would need it, with a sentence that names the
+  setting.
 - `SendMessage` reaches a running child at its next step and resumes one that
   has ended, in the background. A child writes to the agent that started it
   with `to` set to `main`.
@@ -357,6 +373,17 @@ the advanced mode; see [Mode](#mode).
 
 Every other child uses the same working directory. Project settings cannot
 enable subagents, and `--no-tools` keeps them off.
+
+```json
+{ "subagentModel": "super/gpt-5", "enableForkSubagents": true }
+```
+
+`enableAgentTeams`, off unless you set it in your own settings, chooses
+what the agent is told about `SendMessage` and `ListAgents`. While it is
+off, the agent is told that it reaches the children it started, and
+`SendMessage` has no `notify_when_idle`. While it is on, the agent is told
+of teammates and of messages to other sessions as well, which SUPER does
+not have yet: leave it off. A project's settings cannot change it.
 
 ### Dynamic workflows
 

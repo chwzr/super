@@ -93,18 +93,31 @@
   background by default, and its report reaches the agent in a notice that
   starts a new turn if it is idle; with `run_in_background` set to `false`
   the agent waits for the report. `subagent_type` takes `general-purpose`,
-  `Explore`, `Plan` or `fork`, a copy of the whole conversation on the same
-  model, or a type from a Markdown file in `.super/agents/` of a trusted
-  project or in `~/.super/agent/agents/`. `model` takes any model of the
-  catalog and `effort` a thinking level the model accepts. `SendMessage`
-  reaches a running child at its next step, resumes one that has ended, and
-  lets a child write to `main`. At most 20 children of a session run at
-  once, and they nest three levels deep. `Esc` stops the child the agent
-  waits for and leaves the ones in the background running. A message
-  between agents is a `custom` message of type `agent_message`.
+  `Explore`, `Plan` or, while the `enableForkSubagents` setting is on,
+  `fork`, a copy of the whole conversation on the same model, or a type
+  from a Markdown file in `.super/agents/` of a trusted project or in
+  `~/.super/agent/agents/`. `model` takes any model of the catalog and
+  `effort` a thinking level the model accepts; a fork ignores both.
+  `SendMessage` reaches a running child at its next step, resumes one that
+  has ended, and lets a child write to `main`. At most 20 children of a
+  session run at once, and they nest three levels deep. `Esc` stops the
+  child the agent waits for and leaves the ones in the background running.
+  A message between agents is a `custom` message of type `agent_message`.
+- Three settings for subagents. `subagentModel` names the model of a child
+  whose call and type name none, written as for `--model`; unset, a child
+  runs on the model of the agent that starts it. The agents of a dynamic
+  workflow that name no model follow it too. `enableForkSubagents`, off by
+  default, offers the agent type `fork`; while it is off the agent is not
+  told of the type and a call that asks for it is refused.
+  `enableAgentTeams`, off by default and read from your own settings only,
+  chooses what the agent is told about `SendMessage` and `ListAgents`:
+  while it is off, that it reaches the children it started, and
+  `SendMessage` has no `notify_when_idle`.
 - Rust SDK: `AgentSession::agent_registry`, `agent_types`,
-  `agent_type_list`, `agent_link` and `set_agent_resources`,
-  `super_coding::agents`, `super_coding::agent_message` and
+  `offered_agent_types`, `agent_type_list`, `agent_link`,
+  `subagent_model`, `fork_agents_enabled`, `agent_teams_enabled` and
+  `set_agent_resources`, `super_coding::agents`,
+  `super_coding::agent_message` and
   `super_coding::system_prompt::prompt_context` are new.
 - A subagent's session is saved like the session itself, beside it, and a
   session opened again, in the terminal or in the daemon, knows its

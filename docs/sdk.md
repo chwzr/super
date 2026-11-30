@@ -293,8 +293,21 @@ model's `ListAgents` does.
 `AgentSession::agent_at("a1b2c3d4e/a5f6g7h8i")` reaches an agent's agent by
 the path of ids.
 `AgentSession::agent_types` returns the agent types (`super_coding::AgentType`)
-and `AgentSession::agent_type_list` their names and descriptions. An agent's
-session knows who started it from `AgentSession::agent_link`.
+the session knows, `AgentSession::offered_agent_types` those a new agent can
+have, which leave out `fork` while the `enableForkSubagents` setting is off,
+and `AgentSession::agent_type_list` the names and descriptions of these. An
+agent's session knows who started it from `AgentSession::agent_link`.
+
+Three settings shape the agent tools. `AgentSession::subagent_model` is the
+model the `subagentModel` setting names for an agent whose call and type
+name none (`None` while it is unset or `inherit`).
+`AgentSession::fork_agents_enabled` and `AgentSession::agent_teams_enabled`
+read `enableForkSubagents` and `enableAgentTeams`, which choose the texts
+the tools show the model: `Agent` leaves `fork` out while the first is off,
+and `SendMessage` and `ListAgents` show the texts for a session that
+reaches only its own agents while the second is off, `SendMessage` then
+without `notify_when_idle` in its schema. A tool reads them when a request
+is built, so a change of the settings reaches the next request.
 
 An agent's system prompt is its type's instructions followed by the part of
 the session's prompt after its body: the appended text, the project context
