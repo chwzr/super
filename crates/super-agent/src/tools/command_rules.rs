@@ -1,9 +1,12 @@
-//! What `Bash` reads from a command's text: whether it does nothing but
+//! What `Bash` reads from a command's text: whether it starts with a long
 //! sleep, and whether its exit code 1 is an answer rather than a failure.
 //!
 //! The reading is shallow on purpose. A command is split at `|`, `&`, `;`,
-//! line breaks and parentheses outside quotes, and only the last part counts:
-//! in a pipeline the last command decides the exit code.
+//! line breaks and parentheses outside quotes into its parts. The first part
+//! decides whether the command starts with a sleep, and the last one decides
+//! the exit code, as in a pipeline.
+
+use crate::tools::shell::ShellKind;
 
 /// Commands whose exit code 1 is an answer: no match, a difference, a false
 /// condition, a folder that could not be read. Only 2 and above is an error.
@@ -17,46 +20,76 @@ const GIT_EXIT_ONE_ANSWERS: &[&str] = &["grep", "diff"];
 /// Words in front of a command that run it rather than name it.
 const WRAPPERS: &[&str] = &["time", "command", "builtin", "exec", "env", "nohup", "sudo"];
 
-/// Whether `command` is nothing but a `sleep`, such as `sleep 5` or
-/// `sleep 0.5;`. A sleep that is part of a longer command is not.
-pub fn is_lone_sleep(command: &str) -> bool {
-    let command = command.trim().trim_end_matches([';', ' ', '\t']).trim();
-    if command.contains([';', '|', '&', '<', '>', '(', ')', '$', '`', '\n', '{', '}']) {
-        return false;
+/// The shortest sleep, in seconds, that a foreground command may not start
+/// with. A shorter one runs.
+pub const LONG_SLEEP_SECONDS: f64 = 25.0;
+
+/// The seconds of the sleep `command` starts with, when it is long: its
+/// first part is `sleep N` with a plain number of [`LONG_SLEEP_SECONDS`] or
+/// more, alone or followed by more, as in `sleep 30`, `sleep 30 && make`
+/// and `sleep 60 | cat`. Redirections of the sleep do not count as more.
+///
+/// A sleep that is not the first part, one in parentheses, one with a unit
+/// or a variable, and one named by its path are not read.
+pub fn long_leading_sleep(command: &str, shell: ShellKind) -> Option<f64> {
+    if command.trim_start().starts_with(['(', '{']) {
+        return None;
     }
-    let mut words = command.split_whitespace();
-    let Some(program) = words.next() else {
-        return false;
-    };
-    if program != "sleep" && !program.ends_with("/sleep") {
-        return false;
-    }
-    let mut durations = 0;
-    for word in words {
-        if !is_duration(word) {
-            return false;
-        }
-        durations += 1;
-    }
-    durations > 0
+    let first = parts(command, shell).into_iter().next()?;
+    let words = without_redirections(&first)?;
+    let seconds = sleep_seconds(&words)?;
+    (seconds >= LONG_SLEEP_SECONDS).then_some(seconds)
 }
 
-/// `5`, `0.5`, `10s`, `2m`, `1h`, `1d` or `infinity`.
-fn is_duration(word: &str) -> bool {
-    if word == "infinity" {
-        return true;
-    }
-    let number = word.strip_suffix(['s', 'm', 'h', 'd']).unwrap_or(word);
-    let mut parts = number.splitn(2, '.');
-    let whole = parts.next().unwrap_or_default();
-    let fraction = parts.next();
-    let digits = |part: &str| part.bytes().all(|byte| byte.is_ascii_digit());
-    match fraction {
-        None => !whole.is_empty() && digits(whole),
-        Some(fraction) => {
-            (!whole.is_empty() || !fraction.is_empty()) && digits(whole) && digits(fraction)
+/// The words of one part without its redirections, such as `> /dev/null`
+/// and `2>&1`. `None` when a word of the part is quoted or escaped: such a
+/// part is not a plain sleep.
+fn without_redirections(part: &[Word]) -> Option<Vec<&str>> {
+    let mut words = Vec::new();
+    let mut part = part.iter();
+    while let Some(word) = part.next() {
+        if !word.plain {
+            return None;
+        }
+        let after_number = word
+            .text
+            .trim_start_matches(|character: char| character.is_ascii_digit());
+        let after_number = after_number
+            .strip_prefix(['&', '*'])
+            .filter(|rest| rest.starts_with('>'))
+            .unwrap_or(after_number);
+        if !after_number.starts_with(['>', '<']) {
+            words.push(word.text.as_str());
+            continue;
+        }
+        // A redirection whose target is the next word, as in `> file`.
+        if after_number
+            .trim_start_matches(['>', '<', '|', '&'])
+            .is_empty()
+        {
+            part.next();
         }
     }
+    Some(words)
+}
+
+/// The seconds a part with these words sleeps, when it is nothing but a
+/// sleep with a plain number.
+fn sleep_seconds(words: &[&str]) -> Option<f64> {
+    match words {
+        ["sleep", seconds] => plain_number(seconds),
+        _ => None,
+    }
+}
+
+/// `30`, `025` or `25.5`: digits, with a fraction or without.
+fn plain_number(word: &str) -> Option<f64> {
+    let (whole, fraction) = word.split_once('.').unwrap_or((word, "0"));
+    let digits = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
+    if !digits(whole) || !digits(fraction) {
+        return None;
+    }
+    word.parse().ok()
 }
 
 /// Whether the exit code `code` of `command` is an error. Every code but 0
@@ -73,11 +106,12 @@ pub fn is_error_exit(command: &str, code: i32) -> bool {
 }
 
 fn exit_one_is_an_answer(command: &str) -> bool {
-    let Some(words) = last_command(command) else {
+    let Some(words) = parts(command, ShellKind::Posix).pop() else {
         return false;
     };
     let mut words = words
         .into_iter()
+        .map(|word| word.text)
         .skip_while(|word| is_assignment(word) || WRAPPERS.contains(&word.as_str()) || word == "!");
     let Some(program) = words.next() else {
         return false;
@@ -115,24 +149,48 @@ fn is_assignment(word: &str) -> bool {
     })
 }
 
-/// The words of the last command in `command`, unquoted, or `None` when it
-/// has none. `{` and `}` of a group are left out.
-fn last_command(command: &str) -> Option<Vec<String>> {
-    let mut commands: Vec<Vec<String>> = vec![Vec::new()];
+/// One word of a command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Word {
+    /// The word without its quotes and escapes.
+    text: String,
+    /// Whether it was written without quotes and escapes, so that `text` is
+    /// the word as the command has it.
+    plain: bool,
+}
+
+/// The parts of `command` in their order, each with its words, without the
+/// parts that have none. `{` and `}` of a group are left out, and so is a
+/// comment, from a `#` that starts a word to the end of its line (cmd has
+/// no such comment). A character is escaped with a backslash, under
+/// PowerShell with a backtick and under cmd with a caret.
+fn parts(command: &str, shell: ShellKind) -> Vec<Vec<Word>> {
+    let (escape, comments) = match shell {
+        ShellKind::Pwsh | ShellKind::PowerShell => ('`', true),
+        ShellKind::Cmd => ('^', false),
+        _ => ('\\', true),
+    };
+    let mut parts: Vec<Vec<Word>> = vec![Vec::new()];
     let mut word = String::new();
     let mut in_word = false;
+    let mut plain = true;
     let mut quote: Option<char> = None;
     let characters: Vec<char> = command.chars().collect();
     let mut index = 0;
-    let end_word = |word: &mut String, in_word: &mut bool, commands: &mut Vec<Vec<String>>| {
-        if *in_word {
-            let done = std::mem::take(word);
-            if done != "{" && done != "}" {
-                commands.last_mut().unwrap().push(done);
+    let end_word =
+        |word: &mut String, in_word: &mut bool, plain: &mut bool, parts: &mut Vec<Vec<Word>>| {
+            if *in_word {
+                let text = std::mem::take(word);
+                if text != "{" && text != "}" {
+                    parts.last_mut().unwrap().push(Word {
+                        text,
+                        plain: *plain,
+                    });
+                }
+                *in_word = false;
             }
-            *in_word = false;
-        }
-    };
+            *plain = true;
+        };
     while index < characters.len() {
         let character = characters[index];
         match quote {
@@ -146,7 +204,7 @@ fn last_command(command: &str) -> Option<Vec<String>> {
             Some(_) => {
                 if character == '"' {
                     quote = None;
-                } else if character == '\\' && index + 1 < characters.len() {
+                } else if character == escape && index + 1 < characters.len() {
                     index += 1;
                     word.push(characters[index]);
                 } else {
@@ -157,12 +215,19 @@ fn last_command(command: &str) -> Option<Vec<String>> {
                 '\'' | '"' => {
                     quote = Some(character);
                     in_word = true;
+                    plain = false;
                 }
-                '\\' if index + 1 < characters.len() => {
+                character if character == escape && index + 1 < characters.len() => {
                     index += 1;
+                    plain = false;
                     if characters[index] != '\n' {
                         word.push(characters[index]);
                         in_word = true;
+                    }
+                }
+                '#' if comments && !in_word => {
+                    while index + 1 < characters.len() && characters[index + 1] != '\n' {
+                        index += 1;
                     }
                 }
                 // `2>&1`, `>&2` and `&>` redirect; they do not end a command.
@@ -172,14 +237,19 @@ fn last_command(command: &str) -> Option<Vec<String>> {
                     word.push(character);
                     in_word = true;
                 }
+                // `>|` writes over a file; it is no pipe.
+                '|' if index > 0 && characters[index - 1] == '>' => {
+                    word.push(character);
+                    in_word = true;
+                }
                 '|' | '&' | ';' | '\n' | '(' | ')' => {
-                    end_word(&mut word, &mut in_word, &mut commands);
-                    if !commands.last().unwrap().is_empty() {
-                        commands.push(Vec::new());
+                    end_word(&mut word, &mut in_word, &mut plain, &mut parts);
+                    if !parts.last().unwrap().is_empty() {
+                        parts.push(Vec::new());
                     }
                 }
                 character if character.is_whitespace() => {
-                    end_word(&mut word, &mut in_word, &mut commands);
+                    end_word(&mut word, &mut in_word, &mut plain, &mut parts);
                 }
                 character => {
                     word.push(character);
@@ -189,41 +259,71 @@ fn last_command(command: &str) -> Option<Vec<String>> {
         }
         index += 1;
     }
-    end_word(&mut word, &mut in_word, &mut commands);
-    commands.into_iter().rev().find(|words| !words.is_empty())
+    end_word(&mut word, &mut in_word, &mut plain, &mut parts);
+    parts.retain(|words| !words.is_empty());
+    parts
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// What the reference's shell tool did with each of these on 2026-11-30
+    /// decides the two lists: it refused the first and ran the second.
     #[test]
-    fn only_a_lone_sleep_is_one() {
-        for command in [
-            "sleep 5",
-            "  sleep 0.5 ",
-            "sleep 10s;",
-            "sleep 1m 30s",
-            "/bin/sleep 2",
-            "sleep .5",
-            "sleep infinity",
+    fn a_command_that_starts_with_a_long_sleep_is_found() {
+        for (command, seconds) in [
+            ("sleep 25", 25.0),
+            ("sleep 25.0", 25.0),
+            ("sleep 25.5", 25.5),
+            ("sleep 025", 25.0),
+            ("   sleep    300   ", 300.0),
+            ("sleep 25;", 25.0),
+            ("sleep 25 &", 25.0),
+            ("sleep 25 > /dev/null", 25.0),
+            ("sleep 30 >/dev/null 2>&1", 30.0),
+            ("sleep 30 &> /dev/null", 30.0),
+            ("sleep 25 && echo done", 25.0),
+            ("sleep 25; echo done", 25.0),
+            ("sleep 25 || echo failed", 25.0),
+            ("sleep 25 | cat", 25.0),
+            ("sleep 25\necho done", 25.0),
+            ("sleep 60 # wait for the server", 60.0),
         ] {
-            assert!(is_lone_sleep(command), "{command}");
+            assert_eq!(
+                long_leading_sleep(command, ShellKind::Posix),
+                Some(seconds),
+                "{command}"
+            );
         }
         for command in [
-            "sleep",
+            "sleep 24",
+            "sleep 24.9",
             "sleep 5 && echo done",
-            "sleep 5; echo done",
-            "echo start; sleep 5",
-            "sleep 5 &",
+            "sleep 0.5",
+            "sleep 30s",
+            "sleep 1m",
+            "sleep 25 30",
+            "sleep infinity",
+            "/bin/sleep 25",
+            "(sleep 25)",
+            "{ sleep 25; }",
+            "sleep \"25\"",
+            "sleep '30'",
+            "sleep 3\\0",
             "sleep $DELAY",
-            "sleep five",
-            "sleeper 5",
-            "sleep 5 | cat",
-            "(sleep 5)",
-            "sleep 1\nsleep 2",
+            "sleep",
+            "sleeper 30",
+            "date; sleep 30",
+            "echo start && sleep 30",
+            "# sleep 30",
+            "",
         ] {
-            assert!(!is_lone_sleep(command), "{command}");
+            assert_eq!(
+                long_leading_sleep(command, ShellKind::Posix),
+                None,
+                "{command}"
+            );
         }
     }
 
@@ -247,11 +347,13 @@ mod tests {
             "/usr/bin/grep needle file",
             "grep needle file 2>&1",
             "grep needle file &> /dev/null",
+            "grep needle file >| found.txt",
             "time grep needle file",
             "! grep needle file",
             "{ grep needle file; }",
             "(cd src && grep needle file)",
             "echo 'a | b' | grep \"x;y\"",
+            "grep needle file # | wc -l",
         ] {
             assert!(!is_error_exit(command, 1), "{command}");
             assert!(is_error_exit(command, 2), "{command}");
@@ -299,6 +401,7 @@ mod tests {
             "echo grep",
             "cargo test",
             "exit 1",
+            "make # grep",
         ] {
             assert!(is_error_exit(command, 1), "{command}");
         }

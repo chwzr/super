@@ -425,24 +425,33 @@ async fn a_cd_does_not_carry_over_outside_the_main_session() {
 }
 
 #[tokio::test]
-async fn a_lone_sleep_is_refused_in_the_foreground() {
-    for command in ["sleep 5", "sleep 0.1", " sleep 2 ; "] {
-        let error = run(&tool(), json!({"command": command})).await.unwrap_err();
-        assert!(
-            format!("{error:#}").contains("set run_in_background"),
-            "{command}: {error:#}"
-        );
-    }
+async fn a_command_that_starts_with_a_long_sleep_is_refused_in_the_foreground() {
     let started = std::time::Instant::now();
-    let error = run(
-        &tool(),
-        json!({"command": "sleep 5", "run_in_background": false}),
-    )
-    .await
-    .unwrap_err();
-    assert!(format!("{error:#}").contains("only sleeps"));
-    assert!(started.elapsed() < Duration::from_secs(1));
-    // A sleep inside a longer command runs.
+    for (command, seconds) in [
+        ("sleep 25", "25"),
+        (" sleep 300 ; ", "300"),
+        ("sleep 25.5 && echo done", "25.5"),
+        ("sleep 30 | cat", "30"),
+    ] {
+        for args in [
+            json!({"command": command}),
+            json!({"command": command, "run_in_background": false}),
+        ] {
+            let error = format!("{:#}", run(&tool(), args).await.unwrap_err());
+            assert!(
+                error.contains(&format!("starts with a sleep of {seconds};")),
+                "{command}: {error}"
+            );
+            assert!(
+                error.contains("set run_in_background"),
+                "{command}: {error}"
+            );
+        }
+    }
+    assert!(started.elapsed() < Duration::from_secs(5));
+    // A shorter sleep runs, alone or in a longer command.
+    let result = run(&tool(), json!({"command": "sleep 0.1"})).await.unwrap();
+    assert_eq!(result.output_text(), "(no output)");
     let result = run(&tool(), json!({"command": "sleep 0.1 && echo done"}))
         .await
         .unwrap();

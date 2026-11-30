@@ -7,7 +7,9 @@
 //! - `timeout` is in milliseconds: [`DEFAULT_TIMEOUT_MS`] by default and
 //!   [`MAX_TIMEOUT_MS`] at most; in the background [`DEFAULT_BACKGROUND_TIMEOUT_MS`]
 //!   and [`MAX_BACKGROUND_TIMEOUT_MS`]. A longer one is cut to the most.
-//! - A command that is nothing but a `sleep` is refused in the foreground.
+//! - A command that starts with a sleep of
+//!   [`command_rules::LONG_SLEEP_SECONDS`] seconds or more is refused in the
+//!   foreground ([`command_rules::long_leading_sleep`]).
 //! - In the main session a `cd` carries over to the next command while it
 //!   stays inside the session folder; a command that ends outside it puts the
 //!   shell back in the session folder. Everywhere else every command starts
@@ -771,9 +773,13 @@ impl AgentTool for BashTool {
         }
         let background = args["run_in_background"].as_bool().unwrap_or(false);
         let timeout_ms = time_limit(args["timeout"].as_f64(), background)?;
-        if !background && command_rules::is_lone_sleep(&command) {
+        if !background
+            && let Some(seconds) =
+                command_rules::long_leading_sleep(&command, shell::kind(&self.shell()))
+        {
             anyhow::bail!(
-                "A command that only sleeps is not run in the foreground; set run_in_background to wait in the background."
+                "A foreground command may not start with a sleep of {} seconds or more, and this one starts with a sleep of {seconds}; set run_in_background to wait in the background.",
+                command_rules::LONG_SLEEP_SECONDS
             );
         }
         let description = args["description"]
