@@ -268,7 +268,7 @@ Guidelines:
 - `timeout` is in milliseconds: 120000 by default, 600000 at most for a command in the foreground.
 - `run_in_background` runs the command detached: it keeps running across turns, and you are re-invoked when it exits. With it, `timeout` is how long the command may run in the background (600000 by default, 7200000 at most); at that limit it is stopped and you are re-invoked. Do not add `start` for this. `timeout /t` needs a console and fails here: to wait on a condition, use Monitor with a loop that ends when the condition holds, written in PowerShell (see below).
 - The shell has no input, so a command that asks a question fails or waits until its time limit: pass the switch that answers it (`del /q`, `rmdir /s /q`, `copy /y`, `move /y`).
-- An exit code other than 0 is returned as an error.
+- An exit code other than 0 is returned as an error, except code 1 of a search or comparison command (`findstr`, `find`, `rg`, `git grep`, `git diff`), which means nothing found or a difference.
 - Output longer than 30000 characters is saved to a file, and you get the file's path and the start of the output.
 
 # cmd syntax
