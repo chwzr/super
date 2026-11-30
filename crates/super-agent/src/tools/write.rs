@@ -1,19 +1,22 @@
-//! Write tool: create a file, or overwrite one the session has read whole.
+//! Write tool: create a file, or overwrite one.
 //!
 //! Rules:
 //! - `file_path` is absolute;
 //! - missing parent folders are created, and a new file needs no read;
-//! - overwriting a file needs a read of the whole file in one call; a
-//!   partial read is not enough;
-//! - the write is refused when the file changed on disk since that read,
-//!   unless its content is still what was read;
+//! - inside the session folder a file the session never read may be
+//!   overwritten; one it read only in part needs a read of the whole file
+//!   in one call first;
+//! - a notebook (`.ipynb`), and a file outside the session folder, needs a
+//!   read of the whole file in one call before it is overwritten;
+//! - the write is refused when the file changed on disk since the session
+//!   read it, unless its content is still what was read;
 //! - a folder, or anything that is not a regular file, is refused.
 
 use crate::placeholder;
 use crate::tool::{AgentTool, DynTool, ExecutionMode, ToolResult, ToolSession, ToolUpdateSink};
 use crate::tools::files::{record_own_change, unchanged};
 use crate::tools::mutation_queue::lock_path;
-use crate::tools::path::{absolute, file_key};
+use crate::tools::path::{absolute, file_key, is_inside};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -21,7 +24,8 @@ use super_ai::ContentBlock;
 use tokio_util::sync::CancellationToken;
 
 pub struct WriteTool {
-    /// The session's folder, used only to suggest an absolute path.
+    /// The session's folder: a file inside it that the session never read
+    /// may be overwritten. Also used to suggest an absolute path.
     pub cwd: PathBuf,
     /// The session this tool writes for; [`AgentTool::for_session`] binds it.
     pub session: ToolSession,
@@ -37,18 +41,21 @@ impl WriteTool {
     }
 
     /// Refuse to overwrite `path` unless the session read the whole file and
-    /// it is still what was read.
+    /// it is still what was read, or the session never read it and it is
+    /// inside the session folder and no notebook.
     async fn check_overwrite(
         &self,
         path: &Path,
         key: &Path,
         meta: &std::fs::Metadata,
     ) -> anyhow::Result<()> {
-        let Some(read) = self.session.files.get(key).filter(|read| read.whole) else {
-            anyhow::bail!(
+        let read = match self.session.files.get(key) {
+            Some(read) if read.whole => read,
+            None if !is_notebook(key) && is_inside(&self.cwd, key).await => return Ok(()),
+            _ => anyhow::bail!(
                 "{} exists and has not been read whole; read the whole file with Read before you overwrite it.",
                 path.display()
-            );
+            ),
         };
         if read.same_stamp(meta.modified().ok(), meta.len()) {
             return Ok(());
@@ -64,6 +71,12 @@ impl WriteTool {
         }
         Ok(())
     }
+}
+
+/// Whether the file is a notebook, by its name: `.ipynb` in any case.
+fn is_notebook(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("ipynb"))
 }
 
 fn not_writable(path: &Path, error: std::io::Error) -> anyhow::Error {
@@ -250,9 +263,82 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn overwriting_needs_a_read_of_the_whole_file() {
+    async fn a_file_inside_the_session_folder_is_overwritten_unread_but_not_after_a_partial_read() {
         let files = Files::new();
         let path = files.create("f.txt", "one\ntwo\n");
+        let result = files
+            .write(json!({"file_path": path, "content": "new"}))
+            .await
+            .unwrap();
+        assert_eq!(result.details["created"], false);
+        assert_eq!(files.content("f.txt"), "new");
+        // The write left a record of the whole file.
+        let key = file_key(Path::new(&path)).await;
+        assert!(files.session.files.get(&key).unwrap().whole);
+
+        // A file read only in part must be read in full first.
+        let path = files.create("g.txt", "one\ntwo\n");
+        files.read(json!({"file_path": path, "limit": 1})).await;
+        let error = files
+            .write(json!({"file_path": path, "content": "new"}))
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("has not been read whole"),
+            "{error}"
+        );
+        assert_eq!(files.content("g.txt"), "one\ntwo\n");
+        files.read(json!({"file_path": path})).await;
+        files
+            .write(json!({"file_path": path, "content": "new"}))
+            .await
+            .unwrap();
+        assert_eq!(files.content("g.txt"), "new");
+    }
+
+    #[tokio::test]
+    async fn a_notebook_needs_a_read_of_the_whole_file_inside_the_session_folder_too() {
+        let files = Files::new();
+        for name in ["notes.ipynb", "Lab.IPYNB"] {
+            let path = files.create(name, "{\n \"cells\": []\n}\n");
+            let error = files
+                .write(json!({"file_path": path, "content": "{}"}))
+                .await
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("has not been read whole"),
+                "{name}: {error}"
+            );
+            files.read(json!({"file_path": path, "limit": 1})).await;
+            assert!(
+                files
+                    .write(json!({"file_path": path, "content": "{}"}))
+                    .await
+                    .is_err(),
+                "{name}"
+            );
+            files.read(json!({"file_path": path})).await;
+            files
+                .write(json!({"file_path": path, "content": "{}"}))
+                .await
+                .unwrap();
+            assert_eq!(files.content(name), "{}");
+        }
+        // A new notebook needs no read, like any new file.
+        files
+            .write(json!({"file_path": files.path("new.ipynb"), "content": "{}"}))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn outside_the_session_folder_overwriting_needs_a_read_of_the_whole_file() {
+        let files = Files::new();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let outside = elsewhere.path().join("f.txt");
+        std::fs::write(&outside, "one\ntwo\n").unwrap();
+        let path = outside.display().to_string();
+        let content = || std::fs::read_to_string(&outside).unwrap();
         let error = files
             .write(json!({"file_path": path, "content": "new"}))
             .await
@@ -271,14 +357,42 @@ mod tests {
             error.to_string().contains("has not been read whole"),
             "{error}"
         );
-        assert_eq!(files.content("f.txt"), "one\ntwo\n");
+        assert_eq!(content(), "one\ntwo\n");
 
         files.read(json!({"file_path": path})).await;
         files
             .write(json!({"file_path": path, "content": "new"}))
             .await
             .unwrap();
-        assert_eq!(files.content("f.txt"), "new");
+        assert_eq!(content(), "new");
+
+        // A new file outside the session folder needs no read either.
+        let new = elsewhere.path().join("new.txt").display().to_string();
+        files
+            .write(json!({"file_path": new, "content": "x"}))
+            .await
+            .unwrap();
+    }
+
+    /// A link in the session folder to a file outside it names a file
+    /// outside it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_to_a_file_outside_the_session_folder_is_not_overwritten_unread() {
+        let files = Files::new();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let outside = elsewhere.path().join("f.txt");
+        std::fs::write(&outside, "old\n").unwrap();
+        std::os::unix::fs::symlink(&outside, files.dir.path().join("link.txt")).unwrap();
+        let error = files
+            .write(json!({"file_path": files.path("link.txt"), "content": "new"}))
+            .await
+            .unwrap_err();
+        assert!(
+            error.to_string().contains("has not been read whole"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "old\n");
     }
 
     #[tokio::test]

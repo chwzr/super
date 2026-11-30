@@ -1228,13 +1228,17 @@ absolute `file_path`; a relative path is refused.
   `new_string` are written curly in the same style.
 - `Write` writes `content` to a file and creates missing folders.
 
-A session remembers what it read. Inside the session folder `Edit` changes
-a file the session has not read; outside it `Edit` refuses one, so the agent
-reads it first. `Write` refuses to overwrite a file the session has not read
-whole; a read of the whole file still counts when a read of a part of the
-file came after it while the file did not change. Both refuse a file that
-changed on disk since the session read it, so the agent reads it again. The
-session's own edits keep this record current. A new file needs no read. A subagent keeps its own record, a fork
+A session remembers what it read. Inside the session folder `Edit` and
+`Write` change a file the session has not read; outside it they refuse one,
+so the agent reads it first. `Write` asks for more than `Edit`: outside the
+session folder only a read of the whole file counts, a file the session
+read only in part is refused inside it too until the whole file is read,
+and a notebook (`.ipynb`) is overwritten only after a read of the whole
+file, wherever it is. A read of the whole file still counts when a read of
+a part of the file came after it while the file did not change. Both refuse
+a file that changed on disk since the session read it, so the agent reads
+it again. The session's own edits keep this record current. A new file
+needs no read. A subagent keeps its own record, a fork
 starts with a copy of its parent's, and a new conversation starts with an
 empty one. A session opened again (`super -c`, `--session`, the daemon)
 takes the record back from its transcript: each file it read, or changed

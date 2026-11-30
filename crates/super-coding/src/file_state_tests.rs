@@ -261,36 +261,66 @@ async fn edit_and_write_need_a_read_outside_the_session_folder_in_both_modes() {
 }
 
 #[tokio::test]
-async fn edit_needs_no_read_inside_the_session_folder_in_both_modes() {
+async fn edit_and_write_need_no_read_inside_the_session_folder_in_both_modes() {
     for mode in [Mode::Basic, Mode::Advanced] {
         let fixture = Fixture::new(mode);
-        let path = fixture.file("f.txt", "alpha\nbeta\n");
+        let edited = fixture.file("f.txt", "alpha\nbeta\n");
+        let written = fixture.file("g.txt", "old\n");
+        let partly_read = fixture.file("h.txt", "one\ntwo\n");
         run(
             &fixture.session,
             vec![
                 call(
                     "e1",
                     "Edit",
-                    json!({"file_path": path, "old_string": "alpha", "new_string": "gamma"}),
+                    json!({"file_path": edited, "old_string": "alpha", "new_string": "gamma"}),
                 ),
                 // The edit left a record of the file, which the next one
                 // checks.
                 call(
                     "e2",
                     "Edit",
-                    json!({"file_path": path, "old_string": "beta", "new_string": "delta"}),
+                    json!({"file_path": edited, "old_string": "beta", "new_string": "delta"}),
+                ),
+                call(
+                    "w1",
+                    "Write",
+                    json!({"file_path": written, "content": "new\n"}),
+                ),
+                // A file read only in part is not overwritten.
+                call("r1", "Read", json!({"file_path": partly_read, "limit": 1})),
+                call(
+                    "w2",
+                    "Write",
+                    json!({"file_path": partly_read, "content": "new\n"}),
                 ),
                 text("done"),
             ],
         )
         .await;
         let results = results(&fixture.session);
-        assert!(
-            results.iter().all(|(_, failed, _)| !failed),
+        let outcome: Vec<(&str, bool)> = results
+            .iter()
+            .map(|(name, failed, _)| (name.as_str(), *failed))
+            .collect();
+        assert_eq!(
+            outcome,
+            [
+                ("Edit", false),
+                ("Edit", false),
+                ("Write", false),
+                ("Read", false),
+                ("Write", true)
+            ],
             "{mode:?}: {results:?}"
         );
+        assert!(
+            results[4].2.contains("has not been read whole"),
+            "{results:?}"
+        );
         assert_eq!(fixture.content("f.txt"), "gamma\ndelta\n");
-        assert_eq!(fixture.session.file_state().len(), 1);
+        assert_eq!(fixture.content("g.txt"), "new\n");
+        assert_eq!(fixture.content("h.txt"), "one\ntwo\n");
     }
 }
 
