@@ -44,7 +44,8 @@ pub struct EnteredWorktree {
     /// `EnterWorktree` made it (with a name, or with neither name nor
     /// path); `false` for an existing worktree it entered by its path.
     pub created: bool,
-    /// The folder the session worked in before, where it goes back to.
+    /// The folder the session worked in before, where `ExitWorktree` takes
+    /// it back to.
     pub original: PathBuf,
     /// When the session moved in, in milliseconds since the epoch.
     pub entered_at: i64,

@@ -9,13 +9,13 @@
 //! works there from then on: Bash, the file tools and the working-directory
 //! line of the system prompt use the worktree.
 //!
-//! `ExitWorktree` acts only on a worktree `EnterWorktree` made in this
-//! session. `keep` leaves it as it is; `remove` deletes it with its branch,
-//! unless it has changes and `discard_changes` is not set, or a background
-//! task started in it still runs. A branch git refuses to delete is kept,
-//! and the worktree is removed all the same. Either way the session is back
-//! in its own folder. [`exit_worktree`] is the same step for a session that
-//! ends.
+//! `ExitWorktree` takes the session back to the folder it worked in before
+//! `EnterWorktree`. `keep` leaves the worktree as it is. `remove` deletes a
+//! worktree `EnterWorktree` made in this session, with its branch unless git
+//! refuses to delete that; it is refused while the worktree has changes and
+//! `discard_changes` is not set, while a background task started in it
+//! still runs, and for a worktree the session entered by its path, which it
+//! did not make. [`exit_worktree`] is the same step for a session that ends.
 
 use crate::session_runner::AgentSession;
 use crate::worktree::{self, Changes, EnteredWorktree};
@@ -60,15 +60,17 @@ pub struct Exited {
     pub details: Value,
 }
 
-/// Leave the worktree this session made with `EnterWorktree`: keep it, or
-/// remove it with its branch. `remove` is refused while the worktree has
-/// uncommitted files or commits after the one it started from, unless
-/// `discard_changes` is set, and while a background task started in it
-/// still runs. When git refuses to delete the branch after the folder is
-/// gone, the branch is kept, the session goes back all the same, and the
-/// result says so. A session in no worktree, or in one it entered by its
-/// path, is left as it is, and the result says so. Runs git and blocks:
-/// call it from a blocking thread in async code.
+/// Leave the worktree `EnterWorktree` moved this session into: keep it, or
+/// remove it with its branch, and go back to the folder the session worked
+/// in before. `remove` is only for a worktree `EnterWorktree` made: for one
+/// the session entered by its path it is refused, and `keep` is the way
+/// back. `remove` is also refused while the worktree has uncommitted files
+/// or commits after the one it started from, unless `discard_changes` is
+/// set, and while a background task started in it still runs. When git
+/// refuses to delete the branch after the folder is gone, the branch is
+/// kept, the session goes back all the same, and the result says so. A
+/// session in no worktree is left as it is, and the result says so. Runs
+/// git and blocks: call it from a blocking thread in async code.
 pub fn exit_worktree(
     session: &AgentSession,
     action: ExitAction,
@@ -81,15 +83,23 @@ pub fn exit_worktree(
         });
     };
     let path = entered.worktree.path.display().to_string();
+    let original = entered.original.display().to_string();
     if !entered.created {
+        // The session did not make it: it can go back, and the worktree
+        // stays.
+        if action == ExitAction::Remove {
+            return Err(format!(
+                "The session entered the worktree {path} by its path and did not make it, so ExitWorktree does not remove it. Use action keep to go back to {original}; git worktree remove deletes a worktree."
+            ));
+        }
+        session.leave_worktree();
         return Ok(Exited {
             message: format!(
-                "The session entered the worktree {path} by its path, and ExitWorktree acts only on a worktree EnterWorktree made, so it did nothing."
+                "The session works in {original} again. The worktree {path} stays as it is."
             ),
-            details: json!({"action": action.as_str(), "left": false, "worktree": entered}),
+            details: json!({"action": "keep", "left": true, "worktree": entered}),
         });
     }
-    let original = entered.original.display().to_string();
     let branch = entered.worktree.branch.clone();
     if action == ExitAction::Keep {
         session.leave_worktree();

@@ -324,8 +324,11 @@ async fn a_name_with_a_slash_makes_a_folder_and_a_branch_with_a_plus() {
     assert_eq!(session.working_folder(), *root);
 }
 
+/// A worktree the session entered by its path is not the session's to
+/// remove: `remove` is refused and names `keep`, and `keep` takes the
+/// session back to the folder it came from.
 #[tokio::test]
-async fn an_existing_worktree_is_entered_by_its_path_and_exit_leaves_it_alone() {
+async fn an_existing_worktree_is_entered_by_its_path_and_only_keep_leaves_it() {
     let repository = repository(false);
     let root = &repository.root;
     let other = root.parent().unwrap().join("other");
@@ -355,23 +358,99 @@ async fn an_existing_worktree_is_entered_by_its_path_and_exit_leaves_it_alone() 
     assert!(!state.created);
     assert_eq!(session.working_folder(), other);
 
-    // ExitWorktree acts only on a worktree EnterWorktree made.
-    for action in ["keep", "remove"] {
-        let exited = exit(&session, json!({"action": action, "discard_changes": true}))
-            .await
-            .unwrap();
-        assert!(!exited.is_error);
-        assert!(
-            result_text(&exited).ends_with(
-                "by its path, and ExitWorktree acts only on a worktree EnterWorktree made, so it did nothing."
-            ),
-            "{}",
-            result_text(&exited)
+    // The session did not make it, so it does not remove it, also not with
+    // discard_changes.
+    std::fs::write(other.join("work.txt"), "work\n").unwrap();
+    for discard in [false, true] {
+        let refused = exit(
+            &session,
+            json!({"action": "remove", "discard_changes": discard}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(
+            refused,
+            format!(
+                "The session entered the worktree {} by its path and did not make it, so ExitWorktree does not remove it. Use action keep to go back to {}; git worktree remove deletes a worktree.",
+                other.display(),
+                root.display()
+            )
         );
-        assert_eq!(exited.details["left"], false);
+        assert_eq!(session.working_folder(), other);
+        assert!(session.worktree().is_some());
     }
-    assert!(other.exists());
+
+    // keep is the way back, and the worktree stays as it is.
+    let kept = exit(&session, json!({"action": "keep"})).await.unwrap();
+    assert!(!kept.is_error);
+    assert_eq!(
+        result_text(&kept),
+        format!(
+            "The session works in {} again. The worktree {} stays as it is.",
+            root.display(),
+            other.display()
+        )
+    );
+    assert_eq!(kept.details["action"], "keep");
+    assert_eq!(kept.details["left"], true);
+    assert_eq!(kept.details["worktree"]["created"], false);
+    assert_eq!(session.worktree(), None);
+    assert_eq!(session.working_folder(), *root);
+    assert!(other.join("work.txt").exists());
+    assert!(branches(root).contains("other-branch"));
+    assert!(run(root, &["worktree", "list"]).contains(&other.display().to_string()));
+
+    // Back in its own folder the session can enter it again.
+    enter(&session, json!({"path": other})).await.unwrap();
     assert_eq!(session.working_folder(), other);
+}
+
+/// The session's tools follow it back from a worktree it entered by its
+/// path.
+#[tokio::test]
+async fn after_keep_bash_and_the_prompt_are_back_in_the_session_folder() {
+    let repository = repository(false);
+    let root = &repository.root;
+    let other = root.parent().unwrap().join("other");
+    run(
+        root,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "other-branch",
+            &other.display().to_string(),
+        ],
+    );
+    let other = other.canonicalize().unwrap();
+    let (stream, seen) = lanes(vec![(
+        "go",
+        vec![
+            Some(tool_call("c1", "EnterWorktree", json!({"path": other}))),
+            Some(tool_call("c2", "Bash", json!({"command": "pwd -P"}))),
+            Some(tool_call("c3", "ExitWorktree", json!({"action": "keep"}))),
+            Some(tool_call("c4", "Bash", json!({"command": "pwd -P"}))),
+            Some(text("done")),
+        ],
+    )]);
+    let session = session_in(root, settings(WorktreeBaseRef::Head), Some(stream));
+    session.prompt(vec![AgentMessage::user("go")]).await;
+    let requests = seen.of("go");
+    assert_eq!(requests.len(), 5);
+    let result = |index: usize| texts(&last_tool_result(&requests[index].context)).join("\n");
+    let system = |index: usize| {
+        requests[index]
+            .context
+            .system_prompt
+            .clone()
+            .unwrap_or_default()
+    };
+    assert_eq!(result(2), other.display().to_string());
+    assert!(system(2).ends_with(&format!("Current working directory: {}", other.display())));
+    assert_eq!(result(4), root.display().to_string());
+    assert!(system(4).ends_with(&format!("Current working directory: {}", root.display())));
+    assert_eq!(session.working_folder(), *root);
 }
 
 #[tokio::test]
