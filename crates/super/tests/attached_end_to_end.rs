@@ -274,7 +274,7 @@ fn script() -> MockScript {
         .then(vec![MockTurn::ToolCall {
             id: "call_wf".into(),
             name: "Workflow".into(),
-            arguments: json!({"script": WORKFLOW, "name": "greet"}),
+            arguments: json!({"script": WORKFLOW}),
         }])
         .then(vec![MockTurn::Text("Nothing ran.".into())])
         .then(vec![MockTurn::Text("Still here.".into())])
