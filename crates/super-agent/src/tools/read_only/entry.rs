@@ -143,8 +143,10 @@ fn top_is_covered(root: Node<'_>, source: &str) -> Result<(), Refused> {
 }
 
 /// The errors a tree shows: the grammar marks the tree, it made up a node
-/// that is not written in the line, or it read `[x` as the start of a test
-/// where the shell reads the name of another command.
+/// that is not written in the line, or it read a bracket glued to the next
+/// word as the start of a test. To the shell `[x` and `[[x` are the names
+/// of other commands, and what the grammar takes for the inside of a test
+/// is a line of its own: `[[x =~ |id ]]` runs `id`.
 fn errors(root: Node<'_>, source: &str) -> Result<(), Refused> {
     if root.has_error() {
         return Err(Refused);
@@ -155,9 +157,13 @@ fn errors(root: Node<'_>, source: &str) -> Result<(), Refused> {
             && !node.kind().starts_with("heredoc_")
     };
     let no_test = |node: Node<'_>| {
+        let text = tree::text(node, source);
         node.kind() == "test_command"
-            && node.child(0).is_some_and(|open| open.kind() == "[")
-            && !regex!(r"^\[[ \t]").is_match(tree::text(node, source))
+            && match node.child(0).map(|open| open.kind()) {
+                Some("[") => !regex!(r"^\[[ \t]").is_match(text),
+                Some("[[") => !regex!(r"^\[\[[ \t\n]").is_match(text),
+                _ => false,
+            }
     };
     if tree::any_node(root, &|node| made_up(node) || no_test(node)) {
         return Err(Refused);
@@ -306,9 +312,14 @@ mod tests {
         assert_eq!(checked("[ -f a.txt ]", errors), Ok(()));
         assert_eq!(checked("[\t-f a.txt ]", errors), Ok(()));
         assert_eq!(checked("[[ -f a.txt ]]", errors), Ok(()));
+        assert_eq!(checked("[[\n-f a.txt ]]", errors), Ok(()));
         // The shell looks for a command named `[x`.
         assert_eq!(checked("[x -f a.txt ]", errors), Err(Refused));
         assert_eq!(checked("ls && [-f a.txt ]", errors), Err(Refused));
+        // And for one named `[[x`, whose line ends at the `|`: it runs
+        // `id`.
+        assert_eq!(checked("[[x =~ |id ]]", errors), Err(Refused));
+        assert_eq!(checked("[[-f a.txt ]]", errors), Err(Refused));
     }
 
     #[test]

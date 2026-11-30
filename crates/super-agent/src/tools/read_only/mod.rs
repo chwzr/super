@@ -595,8 +595,10 @@ mod tests {
     #[test]
     fn a_line_the_grammar_may_have_read_differently_is_not_read_only() {
         assert!(read_only("[ -f a.txt ] && echo \"ab$(ls)\" # all"));
-        // The shell looks for a command named `[x`.
+        // The shell looks for a command named `[x`, or `[[x`, and reads
+        // the rest as its line: it runs `id`.
         assert!(!read_only("[x -f a.txt ]"));
+        assert!(!read_only("[[x =~ |id ]]"));
         // A comment may hide where a nested command ends.
         assert!(!read_only("echo \"ab$(ls # all\n)\""));
         // To the shell this is no comment: it runs `id`.
