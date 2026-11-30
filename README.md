@@ -341,8 +341,8 @@ the advanced mode; see [Mode](#mode).
   has ended, in the background. `to` is the child's id, or its name when its
   `Agent` call gave it one with `name`. A name is letters, digits,
   underscores and hyphens, starts with a letter or a digit, has at most 64
-  characters, is not `main` and does not look like an id (`a` and eight
-  lower-case letters or digits, so a word such as `architect` is refused).
+  characters, is not `main` and is not the id of an agent or of a task of
+  the session (an id is looked up first).
   The `description` of the call says what the child does and is no name. A
   name several children were given addresses the newest of them; an earlier
   one is reached by its id. The agent is shown the `name` parameter only

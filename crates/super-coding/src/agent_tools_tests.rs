@@ -2870,8 +2870,8 @@ async fn send_message_refuses_what_it_cannot_do() {
 }
 
 /// What a name may be: letters, digits, underscores and hyphens, starting
-/// with a letter or a digit, at most 64 characters, no word that addresses
-/// something else, and nothing that looks like an agent's id.
+/// with a letter or a digit, at most 64 characters, and no word that
+/// addresses something else. A word shaped like an id is a name too.
 #[tokio::test]
 async fn an_agent_is_given_only_a_name_that_can_address_it() {
     let fixture = fixture(vec![("quick", vec![Some(text("ok")); 8])]);
@@ -2916,13 +2916,18 @@ async fn an_agent_is_given_only_a_name_that_can_address_it() {
             )
         );
     }
-    assert_eq!(
-        start("a1b2c3d4e").await.unwrap_err(),
-        "name 'a1b2c3d4e' looks like an agent's id (a and eight letters or digits); choose another name."
-    );
     // Nothing was started for a name that was refused.
     assert!(fixture.registry().list().is_empty());
-    for name in ["worker", "9lives", "x_y-z", "A1b2c3d4e", "a1b2c3d4"] {
+    for name in [
+        "worker",
+        "9lives",
+        "x_y-z",
+        "A1b2c3d4e",
+        "a1b2c3d4",
+        "architect",
+        "assistant",
+        "a1b2c3d4e",
+    ] {
         assert_eq!(start(name).await.unwrap().name.as_deref(), Some(name));
     }
     assert_eq!(
@@ -2933,6 +2938,56 @@ async fn an_agent_is_given_only_a_name_that_can_address_it() {
     assert_eq!(start("  ").await.unwrap().name, None);
     // The name is given as it was written, without the spaces around it.
     assert_eq!(start(" lead ").await.unwrap().name.as_deref(), Some("lead"));
+}
+
+/// An id is looked up before a name, so no agent is given a name that is
+/// the id of an agent or of a task of the session. A word that only has an
+/// id's shape names its agent and reaches it.
+#[tokio::test]
+async fn an_agent_is_not_given_the_id_of_another_as_its_name() {
+    let fixture = fixture(vec![("quick", vec![Some(text("ok")); 4])]);
+    let registry = fixture.registry();
+    let start = |name: String| {
+        let registry = registry.clone();
+        async move {
+            registry
+                .start(
+                    named(&name, "Work", "quick", false),
+                    "call",
+                    CancellationToken::new(),
+                )
+                .await
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        }
+    };
+    start("architect".into()).await.unwrap();
+    let architect = registry.find("architect").unwrap();
+    assert_eq!(architect.name.as_deref(), Some("architect"));
+
+    let agent_id = architect.id.clone();
+    assert_eq!(
+        start(agent_id.clone()).await.unwrap_err(),
+        format!(
+            "name '{agent_id}' is the id of an agent or a task of this session; choose another name."
+        )
+    );
+    let task = fixture
+        .session
+        .background_tasks()
+        .register(crate::tasks::TaskSpec::new(TaskKind::Shell, "sleep 60"))
+        .unwrap();
+    let task_id = task.id().to_string();
+    assert_eq!(
+        start(task_id.clone()).await.unwrap_err(),
+        format!(
+            "name '{task_id}' is the id of an agent or a task of this session; choose another name."
+        )
+    );
+    // Nothing was started for a name that was refused.
+    assert_eq!(registry.list().len(), 1);
+    // The id still reaches its own agent.
+    assert_eq!(registry.find(&agent_id).unwrap().id, agent_id);
 }
 
 /// A name several agents were given names the newest of them; the earlier

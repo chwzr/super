@@ -16,7 +16,9 @@
 //! An agent has a name when its `Agent` call gave it one ([`checked_name`]
 //! says what a name may be). A message reaches it by its id or by that
 //! name; a name several agents were given names the newest of them, and the
-//! others are reached by their ids. The call's `description` says what the
+//! others are reached by their ids. An id is looked up first, so no agent
+//! is given a name that is an id of the session
+//! ([`AgentRegistry::free_name`]). The call's `description` says what the
 //! agent does and is no name.
 //!
 //! `main` addresses the session's main conversation, from every agent
@@ -92,8 +94,9 @@ const RESERVED_NAMES: &[&str] = &[MAIN];
 
 /// `name` as the name of an agent, or what keeps it from being one. A name
 /// is letters, digits, underscores and hyphens, starts with a letter or a
-/// digit, has at most [`MAX_NAME_LENGTH`] characters, is no word that
-/// addresses something else (`main`) and does not look like an agent's id.
+/// digit, has at most [`MAX_NAME_LENGTH`] characters and is no word that
+/// addresses something else (`main`). Whether a session can give it to an
+/// agent is [`AgentRegistry::free_name`]'s to say.
 pub(crate) fn checked_name(name: &str) -> anyhow::Result<&str> {
     let allowed = |character: char| character.is_ascii_alphanumeric() || "_-".contains(character);
     if !name.starts_with(|first: char| first.is_ascii_alphanumeric()) || !name.chars().all(allowed)
@@ -114,11 +117,6 @@ pub(crate) fn checked_name(name: &str) -> anyhow::Result<&str> {
     {
         anyhow::bail!(
             "name '{name}' is reserved: '{MAIN}' addresses the main conversation; choose another name."
-        );
-    }
-    if is_id_shaped(name) {
-        anyhow::bail!(
-            "name '{name}' looks like an agent's id (a and eight letters or digits); choose another name."
         );
     }
     Ok(name)
@@ -158,16 +156,6 @@ fn with_ref(to: &str) -> Option<(&str, &str)> {
     let is_ref = (REF_LENGTHS[0]..=REF_LENGTHS[REF_LENGTHS.len() - 1]).contains(&short.len())
         && short.chars().all(|digit| digit.is_ascii_hexdigit());
     is_ref.then_some((address.trim(), short))
-}
-
-/// Whether `text` has the shape of an agent's id: `a` and eight lower-case
-/// letters or digits.
-fn is_id_shaped(text: &str) -> bool {
-    text.len() == 9
-        && text.starts_with('a')
-        && text
-            .chars()
-            .all(|character| character.is_ascii_lowercase() || character.is_ascii_digit())
 }
 
 /// Where an agent works.
@@ -635,6 +623,47 @@ impl AgentRegistry {
             .collect()
     }
 
+    /// `name` as a name this session can give an agent: one
+    /// [`checked_name`] takes that is not the id of an agent or of a task
+    /// of the session. A recipient and a task are looked up by id first, so
+    /// a name that is an id would never reach its agent.
+    pub(crate) fn free_name<'a>(&self, name: &'a str) -> anyhow::Result<&'a str> {
+        let name = checked_name(name)?;
+        let is_agent = self
+            .records
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|record| record.id == name);
+        let is_task = self
+            .owner
+            .upgrade()
+            .is_some_and(|owner| owner.background_tasks().has_id(name));
+        if is_agent || is_task {
+            anyhow::bail!(
+                "name '{name}' is the id of an agent or a task of this session; choose another name."
+            );
+        }
+        Ok(name)
+    }
+
+    /// A new id for an agent: one no task of the session has and no agent
+    /// of it holds as its name, since an id is looked up before a name.
+    fn new_agent_id(&self, owner: &AgentSession) -> String {
+        loop {
+            let id = owner.background_tasks().new_id(TaskKind::Agent);
+            let is_name = self
+                .records
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|record| record.name.as_deref() == Some(id.as_str()));
+            if !is_name {
+                return id;
+            }
+        }
+    }
+
     /// The agent with this id, else the newest agent with this name; with
     /// a ref after either (`worker [3fa9c1]`), the agent with that ref.
     pub fn find(&self, id_or_name: &str) -> anyhow::Result<AgentInfo> {
@@ -737,7 +766,7 @@ impl AgentRegistry {
         }
         let name = match request.name.as_deref().map(str::trim) {
             None | Some("") => None,
-            Some(name) => Some(checked_name(name)?),
+            Some(name) => Some(self.free_name(name)?),
         };
         if request.prompt.trim().is_empty() {
             anyhow::bail!("prompt is empty; give the agent its task.");
@@ -758,7 +787,7 @@ impl AgentRegistry {
         let agent_type = find_type(&types, request.agent_type.as_deref())?;
         let (model, thinking) = choose_model(&owner, agent_type, &request)?;
 
-        let id = owner.background_tasks().new_id(TaskKind::Agent);
+        let id = self.new_agent_id(&owner);
         // No worktree for an agent that could not start anyway.
         let worktree = if request.isolation == Some(Isolation::Worktree) {
             self.check_room()?;
@@ -1726,18 +1755,12 @@ mod tests {
         }
     }
 
+    /// An id is `a` and eight letters or digits, and so is many a word. The
+    /// shape of a name keeps it from nothing.
     #[test]
-    fn a_name_that_looks_like_an_id_is_told_apart_by_its_shape() {
-        assert!(is_id_shaped("a1b2c3d4e"));
-        assert!(is_id_shaped("architect"));
-        for other in [
-            "a1b2c3d4",
-            "a1b2c3d4e5",
-            "b1b2c3d4e",
-            "A1b2c3d4e",
-            "a1b2-3d4e",
-        ] {
-            assert!(!is_id_shaped(other), "{other}");
+    fn a_word_shaped_like_an_id_can_name_an_agent() {
+        for name in ["architect", "assistant", "allocator", "a1b2c3d4e"] {
+            assert_eq!(checked_name(name).unwrap(), name);
         }
     }
 }

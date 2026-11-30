@@ -529,6 +529,11 @@ impl BackgroundTasks {
         self.records.lock().unwrap().clear();
     }
 
+    /// Whether a remembered task has this id.
+    pub(crate) fn has_id(&self, id: &str) -> bool {
+        self.record(id).is_some()
+    }
+
     fn record(&self, id: &str) -> Option<Arc<TaskRecord>> {
         self.records
             .lock()

@@ -261,9 +261,7 @@ async fn run_in_agent(
             )
         })?;
     let request = AgentRequest {
-        name: crate::agents::registry::checked_name(name)
-            .ok()
-            .map(str::to_string),
+        name: registry.free_name(name).ok().map(str::to_string),
         description: name.to_string(),
         prompt: skills::skill_text(
             "Skill.agent_prompt",
