@@ -193,24 +193,22 @@ fn first_line(text: &str) -> String {
         .collect()
 }
 
-/// The transcript line for a wake-up that came due: its reason, else the
-/// first line of the prompt it brings back.
-pub(crate) fn wakeup_line(wakeup: &super_coding::WakeupInfo) -> String {
+/// The transcript line for a wake-up that came due, without the mark of a
+/// quiet one: its reason, else the first line of the prompt it brings
+/// back.
+fn wakeup_line(wakeup: &super_coding::WakeupInfo) -> String {
     let shown = wakeup
         .reason
         .as_deref()
         .or(wakeup.prompt.as_deref())
         .unwrap_or_default();
-    let mut line = format!("wake-up · {}", first_line(shown));
-    if wakeup.noop {
-        line.push_str(" · noop");
-    }
-    line
+    format!("wake-up · {}", first_line(shown))
 }
 
-/// The transcript line for a round of a self-paced loop: which round, and
-/// the reason of the wake-up that started it, else the loop's prompt.
-pub(crate) fn round_line(
+/// The transcript line for a round of a self-paced loop, without the mark
+/// of a quiet tick: which round, and the reason of the wake-up that
+/// started it, else the round's prompt.
+fn round_line(
     round: u32,
     max_rounds: u32,
     prompt: &str,
@@ -219,11 +217,40 @@ pub(crate) fn round_line(
     let shown = woken_by
         .and_then(|wakeup| wakeup.reason.as_deref())
         .unwrap_or(prompt);
-    let mut line = format!("loop round {round}/{max_rounds} · {}", first_line(shown));
-    if woken_by.is_some_and(|wakeup| wakeup.noop) {
-        line.push_str(" · noop");
+    format!("loop round {round}/{max_rounds} · {}", first_line(shown))
+}
+
+/// The transcript line of a tick, a wake-up that came due or a round of a
+/// self-paced loop, without the mark of a quiet one, and whether the model
+/// marked the wake-up behind it as `noop`: nothing changed in the tick
+/// that scheduled it. `None` for any other message.
+fn tick(message: &super_agent::AgentMessage) -> Option<(String, bool)> {
+    if let Some(wakeup) = super_coding::notifications::woken(message) {
+        return Some((wakeup_line(&wakeup), wakeup.noop));
     }
-    line
+    let (round, max_rounds, prompt, woken_by) = super_coding::notifications::looped(message)?;
+    Some((
+        round_line(round, max_rounds, &prompt, woken_by.as_ref()),
+        woken_by.is_some_and(|wakeup| wakeup.noop),
+    ))
+}
+
+/// The transcript line of a quiet tick, without its mark: a wake-up or a
+/// loop's round whose wake-up the model marked as `noop`. `None` for any
+/// other message. The terminal folds consecutive quiet ticks into one line
+/// ([`noop_line`]).
+pub(crate) fn noop_tick(message: &super_agent::AgentMessage) -> Option<String> {
+    tick(message).and_then(|(line, noop)| noop.then_some(line))
+}
+
+/// A quiet tick's `line` with its mark: " · noop", and the number of
+/// consecutive quiet ticks the line stands for when that is more than one.
+pub(crate) fn noop_line(line: &str, count: u32) -> String {
+    if count > 1 {
+        format!("{line} · noop ×{count}")
+    } else {
+        format!("{line} · noop")
+    }
 }
 
 /// The transcript line for a custom message that reached the agent from
@@ -236,13 +263,8 @@ pub(crate) fn background_line(message: &super_agent::AgentMessage) -> Option<Str
     if let Some((from, summary, text)) = super_coding::notifications::sent_message(message) {
         return Some(message_line(&from, summary.as_deref(), &text));
     }
-    if let Some(wakeup) = super_coding::notifications::woken(message) {
-        return Some(wakeup_line(&wakeup));
-    }
-    if let Some((round, max_rounds, prompt, woken_by)) =
-        super_coding::notifications::looped(message)
-    {
-        return Some(round_line(round, max_rounds, &prompt, woken_by.as_ref()));
+    if let Some((line, noop)) = tick(message) {
+        return Some(if noop { noop_line(&line, 1) } else { line });
     }
     super_coding::notifications::monitored_event(message)
         .map(|(task, event)| event_line(&task, &event))
@@ -548,5 +570,46 @@ mod tests {
             background_line(&next).unwrap(),
             "loop round 2/100 · nothing changed · noop"
         );
+    }
+
+    #[test]
+    fn a_quiet_tick_is_known_and_its_line_carries_the_count_of_those_folded_into_it() {
+        let mut wakeup = super_coding::WakeupInfo {
+            id: 1,
+            delay_seconds: 300,
+            due_at: 0,
+            reason: Some("still waiting".into()),
+            noop: true,
+            prompt: Some("check CI".into()),
+            job: None,
+            round: None,
+        };
+        let quiet = super_coding::notifications::wakeup_message(&wakeup);
+        assert_eq!(noop_tick(&quiet).unwrap(), "wake-up · still waiting");
+        let round = super_coding::notifications::loop_round(1, "check CI", 3, 100, Some(&wakeup));
+        assert_eq!(
+            noop_tick(&round).unwrap(),
+            "loop round 3/100 · still waiting"
+        );
+        assert_eq!(
+            noop_line("loop round 3/100 · still waiting", 1),
+            background_line(&round).unwrap()
+        );
+        assert_eq!(
+            noop_line("loop round 3/100 · still waiting", 4),
+            "loop round 3/100 · still waiting · noop ×4"
+        );
+        // A tick that did something, a loop's first round and other
+        // messages are no quiet ticks.
+        wakeup.noop = false;
+        let busy = super_coding::notifications::loop_round(1, "check CI", 3, 100, Some(&wakeup));
+        assert_eq!(noop_tick(&busy), None);
+        assert_eq!(
+            noop_tick(&super_coding::notifications::wakeup_message(&wakeup)),
+            None
+        );
+        let first = super_coding::notifications::loop_round(1, "check CI", 1, 100, None);
+        assert_eq!(noop_tick(&first), None);
+        assert_eq!(noop_tick(&super_agent::AgentMessage::user("hi")), None);
     }
 }

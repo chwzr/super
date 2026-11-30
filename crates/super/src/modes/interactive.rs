@@ -58,6 +58,13 @@ enum Cell {
         done: bool,
     },
     Notice(String),
+    /// The line of a quiet tick: a wake-up or a loop's round whose wake-up
+    /// the model marked as `noop`. `count` consecutive quiet ticks are
+    /// folded into it ([`push_background_cell`]).
+    NoopTick {
+        line: String,
+        count: u32,
+    },
     ReasoningEffort {
         level: ThinkingLevel,
         generations: u8,
@@ -765,6 +772,14 @@ impl App {
                         }
                     }
                 }
+                Cell::NoopTick { line, count } => {
+                    let text = task_ui::noop_line(line, *count);
+                    for source_line in text.lines() {
+                        for line in super_tui::text::wrap_text(source_line, width) {
+                            lines.push(self.theme.fg("muted", &line));
+                        }
+                    }
+                }
                 Cell::ReasoningEffort { level, generations } => {
                     let message = format!(
                         "◆ Jev changed reasoning to {} for {generations} generation{}",
@@ -1076,6 +1091,10 @@ fn cell_render_key(
         | Cell::Thinking(text)
         | Cell::Notice(text)
         | Cell::Error(text) => text.hash(&mut hasher),
+        Cell::NoopTick { line, count } => {
+            line.hash(&mut hasher);
+            count.hash(&mut hasher);
+        }
         Cell::ReasoningEffort { level, generations } => {
             (*level as u8).hash(&mut hasher);
             generations.hash(&mut hasher);
@@ -2194,8 +2213,8 @@ fn handle_session_event(
             AgentEvent::MessageEnd {
                 message: message @ AgentMessage::Custom(_),
             } => {
-                if let Some(line) = task_ui::background_line(&message) {
-                    app.cells.push(Cell::Notice(line));
+                if let Some(changed) = push_background_cell(&mut app.cells, &message) {
+                    app.cell_render_cache.truncate(changed);
                 }
             }
             AgentEvent::MessageEnd {
@@ -7948,6 +7967,42 @@ fn switch_session(
     }
 }
 
+/// Add the transcript line of a message that reached the agent from
+/// outside a tool call (a task's notice, a monitor's event, an agent's
+/// message, a wake-up, a loop's round); nothing for any other message.
+///
+/// Consecutive quiet ticks fold into one line with their count. A tick is
+/// a wake-up or a round of a self-paced loop with what the agent did
+/// after it, and it is quiet when the model marked the wake-up it
+/// scheduled as `noop`: the line of the tick after it says so. When such
+/// a line comes and the cells end with the line of a quiet tick followed
+/// by nothing but the agent's own work (its text, its thinking, its
+/// finished tool calls), those cells go, and the new line counts one tick
+/// more. A tick that holds anything else, such as a message of the user or
+/// a task's notice, stays as it is.
+///
+/// Returns the index of the first cell that changed.
+fn push_background_cell(cells: &mut Vec<Cell>, message: &AgentMessage) -> Option<usize> {
+    if let Some(line) = task_ui::noop_tick(message) {
+        let mut count = 1;
+        if let Some(tick) = cells.iter().rposition(|cell| {
+            !matches!(
+                cell,
+                Cell::AssistantFinal(_) | Cell::Thinking(_) | Cell::ToolCall { done: true, .. }
+            )
+        }) && let Cell::NoopTick { count: folded, .. } = &cells[tick]
+        {
+            count += folded;
+            cells.truncate(tick);
+        }
+        cells.push(Cell::NoopTick { line, count });
+        return Some(cells.len() - 1);
+    }
+    let line = task_ui::background_line(message)?;
+    cells.push(Cell::Notice(line));
+    Some(cells.len() - 1)
+}
+
 fn session_cells(session: &Arc<super_coding::AgentSession>) -> Vec<Cell> {
     let manager = session.manager.lock().unwrap();
     let mut cells = Vec::new();
@@ -7977,9 +8032,7 @@ fn session_cells(session: &Arc<super_coding::AgentSession>) -> Vec<Cell> {
                     exclude_from_context: bash.exclude_from_context,
                 }),
                 AgentMessage::Custom(_) => {
-                    if let Some(line) = task_ui::background_line(message) {
-                        cells.push(Cell::Notice(line));
-                    }
+                    push_background_cell(&mut cells, message);
                 }
                 _ => {}
             }
@@ -10786,6 +10839,200 @@ mod tests {
         let expanded = super_tui::text::strip_ansi(&app.render(80, &session).join("\n"));
         assert!(expanded.contains("line 9"));
         assert!(!expanded.contains("more lines"));
+    }
+
+    /// Consecutive quiet ticks fold into one line with their count: live,
+    /// and when the transcript is built from the session again.
+    #[test]
+    fn consecutive_quiet_ticks_fold_into_one_line_with_a_count() {
+        let wakeup = |reason: &str, noop: bool| super_coding::WakeupInfo {
+            id: 1,
+            delay_seconds: 60,
+            due_at: 0,
+            reason: Some(reason.into()),
+            noop,
+            prompt: Some("check the deploy".into()),
+            job: Some(1),
+            round: None,
+        };
+        let round = |round: u32, woken_by: Option<super_coding::WakeupInfo>| {
+            super_coding::notifications::loop_round(
+                1,
+                "check the deploy",
+                round,
+                100,
+                woken_by.as_ref(),
+            )
+        };
+        // What the agent does in a tick: it thinks, calls tools, answers.
+        let work = |cells: &mut Vec<Cell>, answer: &str| {
+            cells.push(Cell::Thinking("is it through?".into()));
+            cells.push(Cell::ToolCall {
+                id: "call".into(),
+                title: "ScheduleWakeup 60s".into(),
+                output: "The loop continues.".into(),
+                is_error: false,
+                done: true,
+            });
+            cells.push(Cell::AssistantFinal(answer.into()));
+        };
+        let shape = |cells: &[Cell]| -> Vec<String> {
+            cells
+                .iter()
+                .map(|cell| match cell {
+                    Cell::Notice(line) => line.clone(),
+                    Cell::NoopTick { line, count } => task_ui::noop_line(line, *count),
+                    Cell::AssistantFinal(text) => format!("answer: {text}"),
+                    Cell::Thinking(_) => "thinking".into(),
+                    Cell::ToolCall { .. } => "tool".into(),
+                    Cell::User(text) => format!("user: {text}"),
+                    _ => "other".into(),
+                })
+                .collect()
+        };
+        let mut cells = vec![Cell::Notice("started loop job #1".into())];
+        assert_eq!(push_background_cell(&mut cells, &round(1, None)), Some(1));
+        work(&mut cells, "rolling out");
+        // The first round was quiet: the next line says so. One quiet tick
+        // is not folded.
+        assert_eq!(
+            push_background_cell(&mut cells, &round(2, Some(wakeup("it rolls out", true)))),
+            Some(5)
+        );
+        work(&mut cells, "still rolling out");
+        // The second was quiet too: its line and its work go, and the new
+        // line counts both.
+        assert_eq!(
+            push_background_cell(&mut cells, &round(3, Some(wakeup("no change", true)))),
+            Some(5),
+            "the cells from the folded tick on changed"
+        );
+        work(&mut cells, "no change");
+        push_background_cell(&mut cells, &round(4, Some(wakeup("still none", true))));
+        work(&mut cells, "it is through");
+        assert_eq!(
+            shape(&cells),
+            [
+                "started loop job #1",
+                "loop round 1/100 · check the deploy",
+                "thinking",
+                "tool",
+                "answer: rolling out",
+                "loop round 4/100 · still none · noop ×3",
+                "thinking",
+                "tool",
+                "answer: it is through",
+            ]
+        );
+        // A tick that did something ends the run: its line is a plain one,
+        // and the tick before it stays to read.
+        push_background_cell(&mut cells, &round(5, Some(wakeup("it is through", false))));
+        work(&mut cells, "checking the logs");
+        push_background_cell(&mut cells, &round(6, Some(wakeup("logs are clean", true))));
+        assert_eq!(
+            shape(&cells)[5..],
+            [
+                "loop round 4/100 · still none · noop ×3",
+                "thinking",
+                "tool",
+                "answer: it is through",
+                "loop round 5/100 · it is through",
+                "thinking",
+                "tool",
+                "answer: checking the logs",
+                "loop round 6/100 · logs are clean · noop",
+            ]
+        );
+        // A quiet tick that holds more than the agent's own work is not
+        // folded: here the user wrote in it.
+        work(&mut cells, "quiet");
+        cells.push(Cell::User("how far is it?".into()));
+        cells.push(Cell::AssistantFinal(
+            "through, I am watching the logs".into(),
+        ));
+        push_background_cell(&mut cells, &round(7, Some(wakeup("logs are clean", true))));
+        let shown = shape(&cells);
+        assert_eq!(
+            shown[shown.len() - 7..],
+            [
+                "loop round 6/100 · logs are clean · noop",
+                "thinking",
+                "tool",
+                "answer: quiet",
+                "user: how far is it?",
+                "answer: through, I am watching the logs",
+                "loop round 7/100 · logs are clean · noop",
+            ]
+        );
+        // A tool call that still runs is not folded away either, and
+        // wake-ups outside a loop fold the same way.
+        let plain = |reason: &str| {
+            let mut wakeup = wakeup(reason, true);
+            wakeup.job = None;
+            super_coding::notifications::wakeup_message(&wakeup)
+        };
+        let mut cells = Vec::new();
+        push_background_cell(&mut cells, &plain("waiting for CI"));
+        cells.push(Cell::AssistantFinal("still red".into()));
+        push_background_cell(&mut cells, &plain("waiting for CI"));
+        assert_eq!(shape(&cells), ["wake-up · waiting for CI · noop ×2"]);
+        cells.push(Cell::ToolCall {
+            id: "call".into(),
+            title: "Bash".into(),
+            output: String::new(),
+            is_error: false,
+            done: false,
+        });
+        push_background_cell(&mut cells, &plain("waiting for CI"));
+        assert_eq!(
+            shape(&cells),
+            [
+                "wake-up · waiting for CI · noop ×2",
+                "tool",
+                "wake-up · waiting for CI · noop"
+            ]
+        );
+
+        // The folded line is drawn like the other lines of its kind.
+        let mut app = test_app();
+        app.cells = vec![Cell::NoopTick {
+            line: "loop round 4/100 · still none".into(),
+            count: 3,
+        }];
+        let session = test_session(super_coding::SessionManager::in_memory(Path::new(
+            "/synthetic",
+        )));
+        let drawn = super_tui::text::strip_ansi(&app.render(80, &session).join("\n"));
+        assert!(
+            drawn.contains("loop round 4/100 · still none · noop ×3"),
+            "{drawn}"
+        );
+
+        // Built from the session's entries the transcript folds the same.
+        let quiet = |round_number: u32| round(round_number, Some(wakeup("no change", true)));
+        {
+            let mut manager = session.manager.lock().unwrap();
+            manager.append_message(round(1, None)).unwrap();
+            for number in 2..=4 {
+                manager
+                    .append_message(AgentMessage::Assistant(super_ai::AssistantMessage::empty(
+                        "openai-responses",
+                        "scripted",
+                        "scripted",
+                    )))
+                    .unwrap();
+                manager.append_message(quiet(number)).unwrap();
+            }
+        }
+        let rebuilt = session_cells(&session);
+        assert_eq!(
+            shape(&rebuilt),
+            [
+                "loop round 1/100 · check the deploy",
+                "answer: ",
+                "loop round 4/100 · no change · noop ×3",
+            ]
+        );
     }
 
     #[test]

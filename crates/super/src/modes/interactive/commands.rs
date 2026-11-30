@@ -339,6 +339,7 @@ mod tests {
                 ..
             } => format!("tool {title} {output} {is_error} {done}"),
             Cell::Notice(text) => format!("notice {text}"),
+            Cell::NoopTick { line, count } => format!("quiet tick {line} {count}"),
             Cell::ReasoningEffort { level, generations } => {
                 format!("effort {} {generations}", level.as_str())
             }

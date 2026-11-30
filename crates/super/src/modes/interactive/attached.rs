@@ -324,9 +324,7 @@ pub(super) fn transcript_cells(session: &Arc<super_coding::AgentSession>) -> Vec
                     exclude_from_context: bash.exclude_from_context,
                 }),
                 AgentMessage::Custom(_) => {
-                    if let Some(line) = crate::task_ui::background_line(message) {
-                        cells.push(Cell::Notice(line));
-                    }
+                    super::push_background_cell(&mut cells, message);
                 }
                 _ => {}
             },
