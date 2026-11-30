@@ -208,7 +208,9 @@ fn double_bracket_test(node: tree_sitter::Node<'_>) -> Option<tree_sitter::Node<
 /// knows no backticks, and reads `$(…)` inside double quotes only from its
 /// version 3.4 on: where it reads no nested command, the quotes inside one
 /// pair with the quotes around it. Either way what the tree shows as text
-/// may be a command to fish.
+/// may be a command to fish. And to an older fish a word that begins with
+/// `^` is no word: it sends the errors of the command into the file named
+/// behind it, as `2>` does.
 fn fish_reads_it_differently(root: tree_sitter::Node<'_>, source: &str) -> bool {
     tree::any_node(root, &|node| match node.kind() {
         "raw_string" => {
@@ -217,8 +219,24 @@ fn fish_reads_it_differently(root: tree_sitter::Node<'_>, source: &str) -> bool 
             inside.contains("\\\\") || inside.contains("\\'")
         }
         "command_substitution" => true,
+        "word" => {
+            tree::text(node, source).starts_with('^') && begins_a_word(node.start_byte(), source)
+        }
         _ => false,
     })
+}
+
+/// Whether a word begins at the byte `at` of `source`: nothing is glued in
+/// front of it.
+fn begins_a_word(at: usize, source: &str) -> bool {
+    at.checked_sub(1)
+        .and_then(|before| source.as_bytes().get(before))
+        .is_none_or(|before| {
+            matches!(
+                before,
+                b' ' | b'\t' | b'\n' | b';' | b'&' | b'|' | b'<' | b'>' | b'(' | b')'
+            )
+        })
 }
 
 /// A group in parentheses or in braces anywhere in the line.
@@ -604,6 +622,49 @@ mod tests {
         }
         assert!(!answer_in("echo \"ab$(ls)\"", "fish").is_read_only());
         assert!(answer_in("echo 'ab$(ls)' \"cd\"", "fish").is_read_only());
+    }
+
+    #[test]
+    fn an_older_fish_reads_a_word_that_begins_with_a_caret_as_a_redirect() {
+        // An older fish writes what `grep` reports as errors into a file
+        // named `b`, and what `echo` does into `out.txt`.
+        for line in [
+            "grep ^b a.txt",
+            "echo a ^out.txt",
+            "echo a ^^out.txt",
+            "ls | grep ^\"b\"",
+            "[ a = ^b ]",
+        ] {
+            assert!(answer_in(line, "zsh").is_read_only(), "{line}");
+            assert_eq!(
+                answer_in(line, "fish"),
+                ReadOnly::No(NotReadOnly {
+                    part: None,
+                    commands: 0,
+                }),
+                "{line}"
+            );
+        }
+        // A caret inside a word or inside quotes is a character like any
+        // other.
+        for line in [
+            "grep '^b' a.txt",
+            "grep \"^b\" a.txt",
+            "echo a^b",
+            "ls | grep -v a^",
+        ] {
+            assert!(answer_in(line, "fish").is_read_only(), "{line}");
+        }
+    }
+
+    #[test]
+    fn a_word_begins_where_nothing_is_glued_in_front_of_it() {
+        let line = "^a b^c ;^d 'e'^f";
+        let begins: Vec<bool> = line
+            .match_indices('^')
+            .map(|(at, _)| begins_a_word(at, line))
+            .collect();
+        assert_eq!(begins, [true, false, true, false]);
     }
 
     #[test]
