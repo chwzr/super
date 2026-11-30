@@ -38,11 +38,13 @@
   `super_coding::task_notification` builds a task's notice.
   `Session::tasks`, `Session::stop_task`, `Session::set_task_controls` and
   `Session::execute_by` with a `CommandSender` cover the same for embedders.
-- A session remembers what it read. `Edit` and `Write` refuse a file the
-  session has not read, and one that changed on disk since; for `Write` over
-  an existing file only a read of the whole file counts. A new file needs no
-  read, and the session's own edits keep the record current. A subagent
-  keeps its own record and a fork starts with a copy of its parent's.
+- A session remembers what it read. `Edit` refuses a file outside the
+  session folder that the session has not read; inside the session folder it
+  needs no read. `Write` refuses to overwrite a file the session has not
+  read whole. Both refuse a file that changed on disk since the session
+  read it. A new file needs no read, and the session's own edits keep the
+  record current. A subagent keeps its own record and a fork starts with a
+  copy of its parent's.
 - `Read` makes an image smaller before it sends it: one larger than 2,000
   pixels on a side or 5 MB in base64 is scaled down and, if still too heavy,
   saved again as JPEG.

@@ -90,7 +90,11 @@ fn file_tools(cwd: &Path) -> Vec<DynTool> {
 
 struct Fixture {
     session: Arc<AgentSession>,
+    /// The session folder.
     directory: tempfile::TempDir,
+    /// A folder outside the session folder, whose files Edit and Write
+    /// change only after a read.
+    elsewhere: tempfile::TempDir,
 }
 
 impl Fixture {
@@ -118,7 +122,22 @@ impl Fixture {
             None,
             Arc::new(|_| {}),
         );
-        Self { session, directory }
+        Self {
+            session,
+            directory,
+            elsewhere: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    /// A file outside the session folder.
+    fn file_elsewhere(&self, name: &str, content: &str) -> String {
+        let path = self.elsewhere.path().join(name);
+        std::fs::write(&path, content).unwrap();
+        path.display().to_string()
+    }
+
+    fn content_elsewhere(&self, name: &str) -> String {
+        std::fs::read_to_string(self.elsewhere.path().join(name)).unwrap()
     }
 
     fn file(&self, name: &str, content: &str) -> String {
@@ -183,10 +202,10 @@ fn details(session: &AgentSession) -> Vec<Value> {
 }
 
 #[tokio::test]
-async fn edit_and_write_need_a_read_in_both_modes() {
+async fn edit_and_write_need_a_read_outside_the_session_folder_in_both_modes() {
     for mode in [Mode::Basic, Mode::Advanced] {
         let fixture = Fixture::new(mode);
-        let path = fixture.file("f.txt", "alpha\n");
+        let path = fixture.file_elsewhere("f.txt", "alpha\n");
         run(
             &fixture.session,
             vec![
@@ -237,14 +256,49 @@ async fn edit_and_write_need_a_read_in_both_modes() {
             "{results:?}"
         );
         assert_eq!(results[2].2, "     1\talpha");
-        assert_eq!(fixture.content("f.txt"), "gamma\n");
+        assert_eq!(fixture.content_elsewhere("f.txt"), "gamma\n");
+    }
+}
+
+#[tokio::test]
+async fn edit_needs_no_read_inside_the_session_folder_in_both_modes() {
+    for mode in [Mode::Basic, Mode::Advanced] {
+        let fixture = Fixture::new(mode);
+        let path = fixture.file("f.txt", "alpha\nbeta\n");
+        run(
+            &fixture.session,
+            vec![
+                call(
+                    "e1",
+                    "Edit",
+                    json!({"file_path": path, "old_string": "alpha", "new_string": "gamma"}),
+                ),
+                // The edit left a record of the file, which the next one
+                // checks.
+                call(
+                    "e2",
+                    "Edit",
+                    json!({"file_path": path, "old_string": "beta", "new_string": "delta"}),
+                ),
+                text("done"),
+            ],
+        )
+        .await;
+        let results = results(&fixture.session);
+        assert!(
+            results.iter().all(|(_, failed, _)| !failed),
+            "{mode:?}: {results:?}"
+        );
+        assert_eq!(fixture.content("f.txt"), "gamma\ndelta\n");
+        assert_eq!(fixture.session.file_state().len(), 1);
     }
 }
 
 #[tokio::test]
 async fn a_child_reads_for_itself_and_a_fork_starts_from_its_parents_reads() {
     let fixture = Fixture::new(Mode::Advanced);
-    let path = fixture.file("f.txt", "one\n");
+    // Outside the session folder, where an edit needs a read.
+    let path = fixture.file_elsewhere("f.txt", "one\n");
     let parent = &fixture.session;
     run(
         parent,
@@ -264,7 +318,7 @@ async fn a_child_reads_for_itself_and_a_fork_starts_from_its_parents_reads() {
     };
     run(&child, vec![edit("c1", "one", "two"), text("refused")]).await;
     assert!(results(&child)[0].1, "{:?}", results(&child));
-    assert_eq!(fixture.content("f.txt"), "one\n");
+    assert_eq!(fixture.content_elsewhere("f.txt"), "one\n");
     assert!(child.file_state().is_empty());
 
     let fork = parent.test_child("fork", ForkTurns::All);
@@ -272,7 +326,7 @@ async fn a_child_reads_for_itself_and_a_fork_starts_from_its_parents_reads() {
     run(&fork, vec![edit("f1", "one", "two"), text("edited")]).await;
     let fork_results = results(&fork);
     assert!(!fork_results.last().unwrap().1, "{fork_results:?}");
-    assert_eq!(fixture.content("f.txt"), "two\n");
+    assert_eq!(fixture.content_elsewhere("f.txt"), "two\n");
 
     // The fork's edit brought only its own record up to date: to the parent
     // the file changed on disk since its read.
@@ -280,7 +334,7 @@ async fn a_child_reads_for_itself_and_a_fork_starts_from_its_parents_reads() {
     let parent_results = results(parent);
     let (_, failed, message) = parent_results.last().unwrap();
     assert!(*failed && message.contains("changed on disk"), "{message}");
-    assert_eq!(fixture.content("f.txt"), "two\n");
+    assert_eq!(fixture.content_elsewhere("f.txt"), "two\n");
 }
 
 #[tokio::test]

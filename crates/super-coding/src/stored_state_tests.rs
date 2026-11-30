@@ -799,8 +799,12 @@ mod reads {
     async fn a_read_on_a_branch_the_session_moved_away_from_does_not_count() {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().canonicalize().unwrap();
-        std::fs::write(root.join("a.txt"), "alpha\n").unwrap();
-        let a = root.join("a.txt").display().to_string();
+        // The file is outside the session folder, where an edit needs a
+        // read.
+        let elsewhere = tempfile::tempdir().unwrap();
+        let elsewhere = elsewhere.path().canonicalize().unwrap();
+        std::fs::write(elsewhere.join("a.txt"), "alpha\n").unwrap();
+        let a = elsewhere.join("a.txt").display().to_string();
         // Every request of the session is in the lane of its first prompt.
         let (stream, _) = lanes(vec![(
             "first",
@@ -823,7 +827,7 @@ mod reads {
         assert!(
             session
                 .file_state()
-                .get(&key(&root.join("a.txt")))
+                .get(&key(&elsewhere.join("a.txt")))
                 .is_some()
         );
         let read_prompt = session
@@ -850,7 +854,7 @@ mod reads {
         assert!(
             session
                 .file_state()
-                .get(&key(&root.join("a.txt")))
+                .get(&key(&elsewhere.join("a.txt")))
                 .is_none()
         );
         let refused = call(
@@ -866,6 +870,11 @@ mod reads {
         let stored = file_of(&session);
         drop(session);
         let again = loaded(&stored, &root, &Events::default(), None);
-        assert!(again.file_state().get(&key(&root.join("a.txt"))).is_none());
+        assert!(
+            again
+                .file_state()
+                .get(&key(&elsewhere.join("a.txt")))
+                .is_none()
+        );
     }
 }

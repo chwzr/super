@@ -1,12 +1,13 @@
-//! Edit tool: one exact-text replacement per call, in a file the session has
-//! read. The byte-order mark and Windows line endings are kept, and the
-//! result details carry a diff for the interface.
+//! Edit tool: one exact-text replacement per call. The byte-order mark and
+//! Windows line endings are kept, and the result details carry a diff for
+//! the interface.
 //!
 //! Rules:
 //! - `file_path` is absolute;
-//! - the file was read first in this session (a partial read counts), and has
-//!   not changed on disk since; the session's own Edit and Write keep that
-//!   record current;
+//! - a file inside the session folder needs no read first; a file outside
+//!   it was read first in this session (a partial read counts);
+//! - a file the session read has not changed on disk since; the session's
+//!   own Edit and Write keep that record current;
 //! - `old_string` occurs exactly once, or `replace_all` replaces every
 //!   occurrence; when it does not occur as given, curly quotes count as
 //!   their straight forms, in the file and in `old_string`, and what is
@@ -20,7 +21,7 @@ use crate::tool::{AgentTool, DynTool, ExecutionMode, ToolResult, ToolSession, To
 use crate::tools::arguments;
 use crate::tools::files::{record_own_change, unchanged};
 use crate::tools::mutation_queue::lock_path;
-use crate::tools::path::{absolute, display, file_key};
+use crate::tools::path::{absolute, display, file_key, is_inside};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -28,8 +29,9 @@ use super_ai::ContentBlock;
 use tokio_util::sync::CancellationToken;
 
 pub struct EditTool {
-    /// The session's folder, used to suggest an absolute path and to shorten
-    /// the diff's file names.
+    /// The session's folder: a file inside it may be edited without a read.
+    /// Also used to suggest an absolute path and to shorten the diff's file
+    /// names.
     pub cwd: PathBuf,
     /// The session this tool edits for; [`AgentTool::for_session`] binds it.
     pub session: ToolSession,
@@ -422,8 +424,10 @@ impl AgentTool for EditTool {
             }
         } else {
             match self.session.files.get(&key) {
+                // Inside the session folder a file may be edited unread.
+                None if is_inside(&self.cwd, &key).await => {}
                 None => anyhow::bail!(
-                    "{} has not been read yet; read it with Read before you edit it.",
+                    "{} is outside the session folder and has not been read yet; read it with Read before you edit it.",
                     path.display()
                 ),
                 Some(read) if !unchanged(&read, &meta, &bytes) => anyhow::bail!(
@@ -646,18 +650,91 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_unread_file_is_refused() {
+    async fn a_file_inside_the_session_folder_needs_no_read() {
         let files = Files::new();
-        let path = files.create("f.txt", "old\n");
-        let error = files
+        let path = files.create("f.txt", "old\nkeep\n");
+        let result = files
             .edit(json!({"file_path": path, "old_string": "old", "new_string": "new"}))
+            .await
+            .unwrap();
+        assert!(result.output_text().contains("Replaced 1 occurrence"));
+        assert_eq!(files.content("f.txt"), "new\nkeep\n");
+        // The edit left a record of the whole file, which a later edit
+        // checks against the disk.
+        let key = file_key(Path::new(&path)).await;
+        assert!(files.session.files.get(&key).unwrap().whole);
+        std::fs::write(&path, "new\nkeep\nmore\n").unwrap();
+        let error = files
+            .edit(json!({"file_path": path, "old_string": "keep", "new_string": "kept"}))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("changed on disk"), "{error}");
+
+        // A file in a folder below the session folder is inside it too.
+        let nested = files.path("a/b/g.txt");
+        std::fs::create_dir_all(files.dir.path().join("a/b")).unwrap();
+        std::fs::write(&nested, "one\n").unwrap();
+        files
+            .edit(json!({"file_path": nested, "old_string": "one", "new_string": "two"}))
+            .await
+            .unwrap();
+        assert_eq!(files.content("a/b/g.txt"), "two\n");
+    }
+
+    #[tokio::test]
+    async fn a_file_outside_the_session_folder_must_have_been_read() {
+        let files = Files::new();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let outside = elsewhere.path().join("f.txt");
+        std::fs::write(&outside, "one\ntwo\nthree\n").unwrap();
+        let path = outside.display().to_string();
+        let error = files
+            .edit(json!({"file_path": path, "old_string": "one", "new_string": "ONE"}))
+            .await
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("is outside the session folder and has not been read yet"),
+            "{error}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(&outside).unwrap(),
+            "one\ntwo\nthree\n"
+        );
+        // A read of a part of it is enough.
+        files
+            .read(json!({"file_path": path, "offset": 3, "limit": 1}))
+            .await;
+        files
+            .edit(json!({"file_path": path, "old_string": "one", "new_string": "ONE"}))
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&outside).unwrap(),
+            "ONE\ntwo\nthree\n"
+        );
+    }
+
+    /// A link in the session folder to a file outside it names a file
+    /// outside it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_link_to_a_file_outside_the_session_folder_must_have_been_read() {
+        let files = Files::new();
+        let elsewhere = tempfile::tempdir().unwrap();
+        let outside = elsewhere.path().join("f.txt");
+        std::fs::write(&outside, "old\n").unwrap();
+        std::os::unix::fs::symlink(&outside, files.dir.path().join("link.txt")).unwrap();
+        let error = files
+            .edit(json!({"file_path": files.path("link.txt"), "old_string": "old", "new_string": "new"}))
             .await
             .unwrap_err();
         assert!(
             error.to_string().contains("has not been read yet"),
             "{error}"
         );
-        assert_eq!(files.content("f.txt"), "old\n");
+        assert_eq!(std::fs::read_to_string(&outside).unwrap(), "old\n");
     }
 
     #[tokio::test]

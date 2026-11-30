@@ -44,6 +44,15 @@ pub async fn file_key(path: &Path) -> PathBuf {
         .unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// Whether the file with the key `key` ([`file_key`]) is inside `folder`,
+/// the session folder of a file tool. Both are compared by their canonical
+/// paths, so a symbolic link inside the folder to a file outside it is
+/// outside, and a folder named through a link holds its files. Only a file
+/// that exists has such a path; the tools ask for no other.
+pub async fn is_inside(folder: &Path, key: &Path) -> bool {
+    key.starts_with(file_key(folder).await)
+}
+
 /// `path` without the `\\?\` that Windows puts in front of a canonical path,
 /// which git, Git Bash and a file name made from the path cannot take:
 /// `\\?\C:\work` is `C:\work` and `\\?\UNC\server\share` is
@@ -133,6 +142,36 @@ mod tests {
                 .to_string()
                 .contains("empty")
         );
+    }
+
+    #[tokio::test]
+    async fn a_file_is_inside_a_folder_by_its_canonical_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("work");
+        let other = dir.path().join("work-notes");
+        std::fs::create_dir_all(folder.join("src")).unwrap();
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(folder.join("src/main.rs"), "x").unwrap();
+        std::fs::write(other.join("notes.txt"), "x").unwrap();
+        let inside = |path: PathBuf| {
+            let folder = folder.clone();
+            async move { is_inside(&folder, &file_key(&path).await).await }
+        };
+        assert!(inside(folder.join("src/main.rs")).await);
+        assert!(inside(folder.join("src/../src/main.rs")).await);
+        // A folder whose name starts like the session folder's is another.
+        assert!(!inside(other.join("notes.txt")).await);
+        assert!(!inside(folder.join("../work-notes/notes.txt")).await);
+        #[cfg(unix)]
+        {
+            // A link inside the folder to a file outside it is outside,
+            // and a folder named through a link holds its files.
+            std::os::unix::fs::symlink(other.join("notes.txt"), folder.join("link.txt")).unwrap();
+            assert!(!inside(folder.join("link.txt")).await);
+            let alias = dir.path().join("alias");
+            std::os::unix::fs::symlink(&folder, &alias).unwrap();
+            assert!(is_inside(&alias, &file_key(&folder.join("src/main.rs")).await).await);
+        }
     }
 
     #[tokio::test]
