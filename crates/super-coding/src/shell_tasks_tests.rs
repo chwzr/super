@@ -13,7 +13,8 @@ use crate::session_runner::AgentSession;
 use crate::settings::{Mode, Settings};
 use crate::tasks::{TaskKind, TaskSpec, TaskStatus};
 use crate::tools::monitor::{
-    Limits, MonitorTool, TooMuchOutput, dropped_notice, expiry_notice, stopped_notice,
+    Limits, MonitorTool, TooMuchOutput, closed_notice, dropped_notice, expiry_notice,
+    socket_error_notice, stopped_notice, upgrade_rejected_notice,
 };
 use crate::tools::task_stop::TaskStopTool;
 use serde_json::{Value, json};
@@ -673,6 +674,8 @@ async fn a_websocket_source_turns_frames_into_events_until_it_closes() {
         summary_of(&notice),
         "Build feed (the server closed the connection with code 1000: done)"
     );
+    // The notice of the close carries the close code and the reason.
+    assert_eq!(result_of(&notice).unwrap(), closed_notice(1000, "done"));
     let output = std::fs::read_to_string(result.details["outputFile"].as_str().unwrap()).unwrap();
     assert_eq!(
         output,
@@ -694,6 +697,174 @@ async fn a_websocket_source_turns_frames_into_events_until_it_closes() {
     .unwrap_err();
     assert!(format!("{error:#}").contains("Could not open the WebSocket"));
     assert_eq!(session.tasks().len(), before);
+}
+
+/// A server for one WebSocket connection that sends `first` and then does
+/// `then` with the socket.
+async fn socket_server<F, Fut>(then: F) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>)
+where
+    F: FnOnce(tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = ()> + Send,
+{
+    use futures::SinkExt as _;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut socket = tokio_tungstenite::accept_async(stream).await.unwrap();
+        socket
+            .send(tokio_tungstenite::tungstenite::Message::text("first frame"))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        then(socket).await;
+    });
+    (address, server)
+}
+
+/// An error on the socket is told in a notice of its own, after the events
+/// before it, and the notice of the close follows.
+#[tokio::test]
+async fn a_socket_error_is_told_before_the_notice_of_the_close() {
+    // The server cuts the connection without a close frame.
+    let (address, server) = socket_server(|socket| async move { drop(socket) }).await;
+    let directory = tempfile::tempdir().unwrap();
+    let session = quiet_session(directory.path());
+    let seen = Mutex::new(Vec::new());
+    let tool = monitor(&session, quick_limits());
+    let result = call(
+        &tool,
+        "call_ws",
+        json!({"description": "Feed", "timeout_ms": 10_000, "ws": {"url": format!("ws://{address}/feed")}}),
+    )
+    .await
+    .unwrap();
+    let id = result.details["taskId"].as_str().unwrap().to_string();
+    let notice = notice_of(&session, &seen, &id).await;
+    server.await.unwrap();
+    let messages = collect(&session, &seen);
+    assert_eq!(events_of(&messages), ["first frame"]);
+    let said = monitor_notices_of(&messages);
+    assert_eq!(said.len(), 1, "{said:?}");
+    let (text, shown) = &said[0];
+    let error = shown
+        .strip_prefix("socket error: ")
+        .unwrap_or_else(|| panic!("{shown}"));
+    assert!(!error.is_empty());
+    assert_eq!(
+        *text,
+        crate::notifications::escape(&socket_error_notice(error))
+    );
+    // The event, the error, the close: in that order.
+    let kinds: Vec<(&str, bool)> = messages
+        .iter()
+        .map(|message| match message {
+            AgentMessage::Custom(custom) => {
+                (custom.custom_type.as_str(), is_monitor_notice(message))
+            }
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            (MONITOR_EVENT, false),
+            (MONITOR_EVENT, true),
+            (TASK_NOTIFICATION, false)
+        ]
+    );
+    assert_eq!(notified_task(&notice).unwrap().status, TaskStatus::Failed);
+    assert_eq!(
+        summary_of(&notice),
+        format!("Feed (the connection failed: {error})")
+    );
+    // No close frame came, so the close has the code for that.
+    assert_eq!(result_of(&notice).unwrap(), closed_notice(1006, ""));
+}
+
+/// A close frame without a status has the code for that, and no reason.
+#[tokio::test]
+async fn a_close_without_a_status_is_told_with_the_code_for_it() {
+    use futures::{SinkExt as _, StreamExt as _};
+    let (address, server) = socket_server(|mut socket| async move {
+        socket
+            .send(tokio_tungstenite::tungstenite::Message::Close(None))
+            .await
+            .unwrap();
+        while let Some(Ok(_)) = socket.next().await {}
+    })
+    .await;
+    let directory = tempfile::tempdir().unwrap();
+    let session = quiet_session(directory.path());
+    let seen = Mutex::new(Vec::new());
+    let tool = monitor(&session, quick_limits());
+    let result = call(
+        &tool,
+        "call_ws",
+        json!({"description": "Feed", "timeout_ms": 10_000, "ws": {"url": format!("ws://{address}/feed")}}),
+    )
+    .await
+    .unwrap();
+    let id = result.details["taskId"].as_str().unwrap().to_string();
+    let notice = notice_of(&session, &seen, &id).await;
+    server.await.unwrap();
+    let messages = collect(&session, &seen);
+    assert_eq!(events_of(&messages), ["first frame"]);
+    assert!(monitor_notices_of(&messages).is_empty());
+    assert_eq!(
+        notified_task(&notice).unwrap().status,
+        TaskStatus::Completed
+    );
+    assert_eq!(
+        summary_of(&notice),
+        "Feed (the server closed the connection)"
+    );
+    assert_eq!(result_of(&notice).unwrap(), closed_notice(1005, ""));
+    assert_ne!(closed_notice(1005, ""), closed_notice(1006, ""));
+}
+
+/// A server that answers the request and refuses to become a WebSocket is
+/// reported with its HTTP status, and no task is left.
+#[tokio::test]
+async fn a_refused_upgrade_is_reported_with_the_http_status() {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        let mut buffer = [0u8; 1024];
+        while !request.windows(4).any(|window| window == b"\r\n\r\n") {
+            let read = stream.read(&mut buffer).await.unwrap();
+            if read == 0 {
+                break;
+            }
+            request.extend_from_slice(&buffer[..read]);
+        }
+        stream
+            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        let _ = stream.shutdown().await;
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let session = quiet_session(directory.path());
+    let tool = monitor(&session, quick_limits());
+    let url = format!("ws://{address}/feed");
+    let error = call(
+        &tool,
+        "call_ws",
+        json!({"description": "Feed", "timeout_ms": 10_000, "ws": {"url": url}}),
+    )
+    .await
+    .unwrap_err();
+    server.await.unwrap();
+    assert_eq!(format!("{error:#}"), upgrade_rejected_notice(403, &url));
+    assert_ne!(
+        upgrade_rejected_notice(403, &url),
+        upgrade_rejected_notice(404, &url)
+    );
+    assert!(session.tasks().is_empty());
 }
 
 #[cfg(unix)]

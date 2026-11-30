@@ -7,6 +7,8 @@
 //!   to stderr goes to the task's output file only, where stdout goes too.
 //! - `ws` opens a WebSocket. Every text frame is an event; a binary frame
 //!   becomes a short marker line; a close from the server ends the watch.
+//!   An error on the socket is told in a notice of its own before the
+//!   notice of the close.
 //!
 //! Events that arrive within [`GROUP_WINDOW`] of the first one are delivered
 //! together, as one [`crate::notifications::monitor_event`] queued at
@@ -43,9 +45,9 @@ use super_agent::tools::shell::{self, ShellProcess};
 use super_agent::{AgentTool, ToolResult, ToolUpdateSink};
 use tokio::io::AsyncReadExt as _;
 use tokio::time::Instant;
-use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest as _;
 use tokio_tungstenite::tungstenite::http::{HeaderValue, header};
+use tokio_tungstenite::tungstenite::{Error as SocketError, Message};
 use tokio_util::sync::CancellationToken;
 
 /// How long a monitor watches when `timeout_ms` is not set.
@@ -74,6 +76,10 @@ pub const MAX_EVENT_CHARS: usize = 10_000;
 const MAX_LINE_BYTES: usize = 16 * 1024;
 /// How long opening a WebSocket may take.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// The close code of a close frame that names none (RFC 6455, 7.4.1).
+const CLOSED_WITHOUT_STATUS: u16 = 1005;
+/// The close code of a connection that ended without a close frame.
+const CLOSED_ABNORMALLY: u16 = 1006;
 
 pub struct MonitorTool {
     session: Weak<AgentSession>,
@@ -332,7 +338,9 @@ impl AgentTool for MonitorTool {
 type Socket =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-/// Open the WebSocket at `url`, asking for `protocols`.
+/// Open the WebSocket at `url`, asking for `protocols`. A server that
+/// refuses the upgrade is told with the text of the slot
+/// `Monitor.notice.ws_upgrade_rejected`, which names the HTTP status.
 async fn connect(url: &str, protocols: &[String]) -> anyhow::Result<Socket> {
     let parsed = reqwest::Url::parse(url)
         .ok()
@@ -353,6 +361,10 @@ async fn connect(url: &str, protocols: &[String]) -> anyhow::Result<Socket> {
     }
     match tokio::time::timeout(CONNECT_TIMEOUT, tokio_tungstenite::connect_async(request)).await {
         Ok(Ok((socket, _))) => Ok(socket),
+        // The server answered and refused to become a WebSocket.
+        Ok(Err(SocketError::Http(response))) => {
+            anyhow::bail!(upgrade_rejected_notice(response.status().as_u16(), url))
+        }
         Ok(Err(e)) => anyhow::bail!("Could not open the WebSocket {url}: {e}."),
         Err(_) => anyhow::bail!(
             "Could not open the WebSocket {url} within {} seconds; check that the server runs.",
@@ -440,9 +452,9 @@ async fn watch_command(
     }
 }
 
-/// Watch a WebSocket until the server closes it, the connection fails, the
-/// time limit is reached, its events are dropped for too long or it is
-/// stopped.
+/// Watch a WebSocket until it closes, the time limit is reached, its events
+/// are dropped for too long or it is stopped. An error on the socket is
+/// told in a notice of its own, and the notice of the close follows it.
 async fn watch_socket(
     mut socket: Socket,
     handle: TaskHandle,
@@ -474,31 +486,57 @@ async fn watch_socket(
                         format!("[binary frame, {} bytes]", bytes.len())
                     }
                     Some(Ok(Message::Close(frame))) => {
-                        let summary = match frame {
-                            Some(frame) if frame.reason.is_empty() => format!(
-                                "{} (the server closed the connection with code {})",
-                                events.description,
-                                u16::from(frame.code)
-                            ),
-                            Some(frame) => format!(
-                                "{} (the server closed the connection with code {}: {})",
-                                events.description,
+                        let (summary, code, reason) = match frame {
+                            Some(frame) if frame.reason.is_empty() => (
+                                format!(
+                                    "{} (the server closed the connection with code {})",
+                                    events.description,
+                                    u16::from(frame.code)
+                                ),
                                 u16::from(frame.code),
-                                frame.reason
+                                String::new(),
                             ),
-                            None => format!("{} (the server closed the connection)", events.description),
+                            Some(frame) => (
+                                format!(
+                                    "{} (the server closed the connection with code {}: {})",
+                                    events.description,
+                                    u16::from(frame.code),
+                                    frame.reason
+                                ),
+                                u16::from(frame.code),
+                                frame.reason.to_string(),
+                            ),
+                            None => (
+                                format!("{} (the server closed the connection)", events.description),
+                                CLOSED_WITHOUT_STATUS,
+                                String::new(),
+                            ),
                         };
-                        events.end(handle, TaskOutcome::completed(summary));
+                        events.end_closed(handle, TaskOutcome::completed(summary), code, &reason);
                         return;
                     }
-                    None => {
+                    None | Some(Err(SocketError::ConnectionClosed | SocketError::AlreadyClosed)) => {
                         let summary = format!("{} (the connection ended)", events.description);
-                        events.end(handle, TaskOutcome::completed(summary));
+                        events.end_closed(
+                            handle,
+                            TaskOutcome::completed(summary),
+                            CLOSED_ABNORMALLY,
+                            "",
+                        );
                         return;
                     }
                     Some(Err(error)) => {
+                        // The error first, after the events that came before
+                        // it, then the close: the socket is of no use now.
+                        let error = error.to_string();
+                        if let Err(stop) = events.flush(&handle) {
+                            events.end_for_output(handle, stop);
+                            return;
+                        }
+                        events.socket_error(&error);
                         let summary = format!("{} (the connection failed: {error})", events.description);
-                        events.end(handle, TaskOutcome::failed(summary));
+                        events.end_closed(handle, TaskOutcome::failed(summary), CLOSED_ABNORMALLY, "");
+                        let _ = tokio::time::timeout(Duration::from_secs(1), socket.close(None)).await;
                         return;
                     }
                     Some(Ok(_)) => continue,
@@ -748,6 +786,14 @@ impl Events {
         );
     }
 
+    /// The notice of an error on the socket.
+    fn socket_error(&self, error: &str) {
+        self.tell(
+            &socket_error_notice(error),
+            &format!("socket error: {error}"),
+        );
+    }
+
     /// Deliver what is pending and tell of the dropped events nothing told
     /// of yet, before the monitor's last notice.
     fn settle(&mut self, handle: &TaskHandle) -> Result<(), TooMuchOutput> {
@@ -792,6 +838,12 @@ impl Events {
         handle.finish(TaskOutcome::stopped(summary).with_result(notice));
     }
 
+    /// End because the socket closed: the last notice carries the close
+    /// `code` and the `reason`, when there is one.
+    fn end_closed(self, handle: TaskHandle, outcome: TaskOutcome, code: u16, reason: &str) {
+        self.end(handle, outcome.with_result(closed_notice(code, reason)));
+    }
+
     /// End because events were dropped for too long.
     fn end_for_output(self, handle: TaskHandle, stop: TooMuchOutput) {
         let summary = format!("{} (stopped for too much output)", self.description);
@@ -824,6 +876,16 @@ pub(crate) fn stopped_notice(stop: TooMuchOutput, description: &str) -> String {
             ("seconds", &stop.seconds.to_string()),
         ],
         &[("s", plural(stop.dropped)), ("description", description)],
+    )
+}
+
+/// What a monitor says of an error on its socket: the text of
+/// `Monitor.notice.ws_error` with `error`.
+pub(crate) fn socket_error_notice(error: &str) -> String {
+    fill(
+        &placeholder::prompt_todo("Monitor.notice.ws_error"),
+        &[("error", error)],
+        &[],
     )
 }
 
@@ -935,6 +997,42 @@ pub(crate) fn expiry_notice(
         &text,
         &[("duration", &duration)],
         &[("stderr", &stderr), ("description", description)],
+    )
+}
+
+/// What the last notice of a monitor says whose socket closed: the text of
+/// `Monitor.notice.ws_closed` with `close`, the close code and, after a
+/// space, the reason when there is one. `code` and `reason` name the two
+/// alone.
+pub(crate) fn closed_notice(code: u16, reason: &str) -> String {
+    let code = code.to_string();
+    let close = if reason.is_empty() {
+        code.clone()
+    } else {
+        format!("{code} {reason}")
+    };
+    let text = placeholder::prompt_todo("Monitor.notice.ws_closed");
+    let values = [
+        ("close", close.as_str()),
+        ("code", &code),
+        ("reason", reason),
+    ];
+    if text.contains("{code}") || text.contains("{reason}") {
+        // The text places the two itself.
+        fill(&text, &[], &values)
+    } else {
+        fill(&text, &values[..1], &[])
+    }
+}
+
+/// What a call says whose server refused to become a WebSocket: the text
+/// of `Monitor.notice.ws_upgrade_rejected` with `status`, the HTTP status,
+/// and `url`.
+pub(crate) fn upgrade_rejected_notice(status: u16, url: &str) -> String {
+    fill(
+        &placeholder::prompt_todo("Monitor.notice.ws_upgrade_rejected"),
+        &[("status", &status.to_string())],
+        &[("url", url)],
     )
 }
 
@@ -1304,6 +1402,28 @@ mod tests {
         assert_ne!(with_errors, quiet);
         assert!(!with_errors.contains("{stderr}"), "{with_errors}");
         assert!(!with_errors.contains("{output_file}"), "{with_errors}");
+    }
+
+    #[test]
+    fn the_notices_of_a_socket_carry_their_slots_text_and_their_values() {
+        holds(
+            &socket_error_notice("the line is dead"),
+            "Monitor.notice.ws_error",
+            &[("error", "the line is dead")],
+        );
+        holds(
+            &closed_notice(1000, "done"),
+            "Monitor.notice.ws_closed",
+            &[("code", "1000"), ("reason", "done")],
+        );
+        let abnormal = closed_notice(CLOSED_ABNORMALLY, "");
+        holds(&abnormal, "Monitor.notice.ws_closed", &[("code", "1006")]);
+        assert!(!abnormal.contains("{close}"), "{abnormal}");
+        holds(
+            &upgrade_rejected_notice(403, "ws://localhost:1/feed"),
+            "Monitor.notice.ws_upgrade_rejected",
+            &[("status", "403")],
+        );
     }
 
     /// The sentence on errors stands where the text of the notice has

@@ -754,6 +754,18 @@ Prefer this over `command: 'websocat wss://…'` — it avoids the extra process
         r#"SUPER_PROMPT_TODO(Monitor.notice.suppressed)"#,
     ),
     (
+        "Monitor.notice.ws_closed",
+        r#"SUPER_PROMPT_TODO(Monitor.notice.ws_closed)"#,
+    ),
+    (
+        "Monitor.notice.ws_error",
+        r#"SUPER_PROMPT_TODO(Monitor.notice.ws_error)"#,
+    ),
+    (
+        "Monitor.notice.ws_upgrade_rejected",
+        r#"SUPER_PROMPT_TODO(Monitor.notice.ws_upgrade_rejected)"#,
+    ),
+    (
         "Monitor.param.command",
         r#"Shell command or script. Each stdout line is an event; exit ends the watch."#,
     ),
