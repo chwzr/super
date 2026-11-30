@@ -55,8 +55,9 @@ pub struct WakeupInfo {
     /// The model marked this wake-up as a quiet one; shown and recorded,
     /// nothing else.
     pub noop: bool,
-    /// What the model asked to be brought back. A wake-up outside a loop
-    /// brings exactly this; a loop's next round brings the loop's prompt.
+    /// What the model asked to be brought back; every wake-up `schedule`
+    /// makes has one. A wake-up outside a loop brings exactly this; a
+    /// loop's next round brings the loop's prompt.
     pub prompt: Option<String>,
     /// The self-paced loop it continues.
     pub job: Option<JobId>,
@@ -209,10 +210,10 @@ impl Wakeups {
         )
     }
 
-    /// Schedule a wake-up; it replaces the pending one. While a self-paced
+    /// Schedule a wake-up; it replaces the pending one. Its `prompt` must
+    /// not be empty, inside a loop as well as outside. While a self-paced
     /// loop runs it continues the loop with its next round, unless the loop
-    /// ran its last round already; outside a loop it brings `prompt` back,
-    /// which must not be empty then.
+    /// ran its last round already; outside a loop it brings `prompt` back.
     pub fn schedule(self: &Arc<Self>, request: WakeupRequest) -> Result<Scheduled, String> {
         let delay = Self::delay_for(request.delay_seconds).ok_or_else(|| {
             format!(
@@ -223,7 +224,12 @@ impl Wakeups {
             .session
             .upgrade()
             .ok_or("The session has ended, so no wake-up can be scheduled.")?;
-        let prompt = request.prompt.filter(|prompt| !prompt.trim().is_empty());
+        let Some(prompt) = request.prompt.filter(|prompt| !prompt.trim().is_empty()) else {
+            return Err(
+                "Give prompt, the text the wake-up brings back when it is due, or set stop to end the loop."
+                    .into(),
+            );
+        };
         let reason = request.reason.filter(|reason| !reason.trim().is_empty());
         let mut state = self.state.lock().unwrap();
         let (job, round) = match state.running_loop.as_mut() {
@@ -245,11 +251,6 @@ impl Wakeups {
                 running.due = false;
                 (Some(running.job), Some(running.round + 1))
             }
-            None if prompt.is_none() => {
-                return Err(
-                    "Give the prompt the wake-up brings back; no loop runs in this session.".into(),
-                );
-            }
             None => (None, None),
         };
         state.next_id += 1;
@@ -259,7 +260,7 @@ impl Wakeups {
             due_at: super_ai::now_ms().saturating_add((delay as i64).saturating_mul(1_000)),
             reason,
             noop: request.noop,
-            prompt,
+            prompt: Some(prompt),
             job,
             round,
         };

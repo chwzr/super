@@ -543,7 +543,7 @@ mod wakeups {
                 Some(tool_call(
                     "w1",
                     "ScheduleWakeup",
-                    json!({"delaySeconds": 300, "reason": "wait for CI"}),
+                    json!({"delaySeconds": 300, "reason": "wait for CI", "prompt": goal}),
                 )),
                 Some(text("round 1 done")),
             ],

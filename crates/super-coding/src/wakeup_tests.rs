@@ -63,6 +63,15 @@ fn wake_up(id: &str, args: Value) -> Option<AssistantMessage> {
     Some(tool_call(id, "ScheduleWakeup", args))
 }
 
+/// A wake-up in a minute that brings `prompt` back, as a loop's round
+/// asks for its next round.
+fn next_round(id: &str, prompt: &str) -> Option<AssistantMessage> {
+    wake_up(
+        id,
+        json!({"delaySeconds": 60, "reason": "check again in a minute", "prompt": prompt}),
+    )
+}
+
 /// Let the paused clock run `seconds` forward, and every task that is due
 /// run with it.
 async fn pass(seconds: u64) {
@@ -177,15 +186,16 @@ async fn the_delay_is_kept_between_a_minute_and_an_hour_and_a_new_wake_up_replac
             .map_err(|error| format!("{error:#}"))
         }
     };
-    let short = call(json!({"delaySeconds": 5, "prompt": "soon"}))
+    let short = call(json!({"delaySeconds": 5, "prompt": "soon", "reason": "it is quick"}))
         .await
         .unwrap();
     assert_eq!(short.output_text(), "The wake-up comes in 60 seconds.");
     assert_eq!(short.details["requestedDelaySeconds"], 5.0);
     assert_eq!(short.details["wakeup"]["delaySeconds"], 60);
-    let long = call(json!({"delaySeconds": "86400", "prompt": "later", "reason": null}))
-        .await
-        .unwrap();
+    let long =
+        call(json!({"delaySeconds": "86400", "prompt": "later", "reason": "a day", "noop": null}))
+            .await
+            .unwrap();
     assert_eq!(long.output_text(), "The wake-up comes in 3600 seconds.");
     // The second replaced the first: one wake-up waits, the later one.
     let pending = session.wakeups().pending().unwrap();
@@ -200,9 +210,29 @@ async fn the_delay_is_kept_between_a_minute_and_an_hour_and_a_new_wake_up_replac
         call(json!({"prompt": "no delay"})).await.unwrap_err(),
         "Give delaySeconds, the seconds until the wake-up (60 to 3600), or set stop to end the loop."
     );
+    // A wake-up needs its reason and its prompt; `noop` may be left out.
+    let no_reason =
+        "Give reason, one short sentence on why you chose this delay, or set stop to end the loop.";
+    for args in [
+        json!({"delaySeconds": 60, "prompt": "look again"}),
+        json!({"delaySeconds": 60, "prompt": "look again", "reason": null}),
+        json!({"delaySeconds": 60, "prompt": "look again", "reason": "  "}),
+        json!({"delaySeconds": 60}),
+    ] {
+        assert_eq!(call(args.clone()).await.unwrap_err(), no_reason, "{args}");
+    }
+    let no_prompt = "Give prompt, the text the wake-up brings back when it is due, or set stop to end the loop.";
+    for args in [
+        json!({"delaySeconds": 60, "reason": "soon"}),
+        json!({"delaySeconds": 60, "reason": "soon", "prompt": " "}),
+        json!({"delaySeconds": 60, "reason": "soon", "noop": true}),
+    ] {
+        assert_eq!(call(args.clone()).await.unwrap_err(), no_prompt, "{args}");
+    }
     assert_eq!(
-        call(json!({"delaySeconds": 60})).await.unwrap_err(),
-        "Give the prompt the wake-up brings back; no loop runs in this session."
+        session.wakeups().pending().unwrap().prompt.as_deref(),
+        Some("later"),
+        "a refused call leaves the pending wake-up alone"
     );
     let stopped = call(json!({"stop": true, "reason": "not needed"}))
         .await
@@ -249,7 +279,10 @@ async fn a_self_paced_loop_runs_in_the_session_while_the_model_schedules_its_rou
                 json!({"delaySeconds": 300, "reason": "wait for CI", "prompt": goal}),
             ),
             Some(text("round 1 done")),
-            wake_up("w2", json!({"delaySeconds": 60, "noop": true})),
+            wake_up(
+                "w2",
+                json!({"delaySeconds": 60, "reason": "still quiet", "prompt": goal, "noop": true}),
+            ),
             Some(text("round 2 done")),
             // Round 3 schedules nothing: the loop is over.
             Some(text("all done")),
@@ -323,7 +356,10 @@ async fn stop_ends_the_loop_and_cancels_its_pending_wake_up() {
     let fixture = fixture(vec![(
         &round_text(goal),
         vec![
-            wake_up("w1", json!({"delaySeconds": 600})),
+            wake_up(
+                "w1",
+                json!({"delaySeconds": 600, "reason": "the deploy runs", "prompt": goal}),
+            ),
             Some(text("deploy still running")),
             // The user asks in between; the model ends the loop.
             wake_up("w2", json!({"stop": true, "reason": "the user took over"})),
@@ -362,7 +398,7 @@ async fn a_self_paced_loop_stops_after_100_rounds() {
     let goal = "keep going";
     let mut replies = Vec::new();
     for round in 1..=100 {
-        replies.push(wake_up(&format!("w{round}"), json!({"delaySeconds": 60})));
+        replies.push(next_round(&format!("w{round}"), goal));
         replies.push(Some(text(&format!("round {round}"))));
     }
     let fixture = fixture(vec![(&round_text(goal), replies)]);
@@ -407,7 +443,7 @@ async fn a_self_paced_loop_stops_after_100_rounds() {
 fn fixture_with_rounds(goal: &str, rounds: usize) -> Fixture {
     let mut replies = Vec::new();
     for round in 1..=rounds {
-        replies.push(wake_up(&format!("w{round}"), json!({"delaySeconds": 60})));
+        replies.push(next_round(&format!("w{round}"), goal));
         replies.push(Some(text(&format!("round {round}"))));
     }
     fixture(vec![(&round_text(goal), replies)])
@@ -502,7 +538,7 @@ async fn a_round_lasts_while_its_background_work_runs_and_its_notice_can_continu
             // Round 1 ends its turn without a wake-up while a build runs.
             Some(text("the build runs")),
             // The build's notice starts a turn, which continues the loop.
-            wake_up("w1", json!({"delaySeconds": 60})),
+            next_round("w1", goal),
             Some(text("built; checking again soon")),
             // Round 2 leaves nothing running and schedules nothing.
             Some(text("checked")),
@@ -541,6 +577,63 @@ async fn a_round_lasts_while_its_background_work_runs_and_its_notice_can_continu
     assert_eq!(fixture.seen.count(&lane), 4);
 }
 
+/// Inside a loop a wake-up needs its prompt and its reason too: a call
+/// without one is refused and the loop goes on only with the next call.
+#[tokio::test(start_paused = true)]
+async fn inside_a_loop_a_wake_up_without_its_prompt_or_its_reason_is_refused() {
+    let goal = "watch the queue";
+    let fixture = fixture(vec![(
+        &round_text(goal),
+        vec![
+            wake_up("w1", json!({"delaySeconds": 60, "reason": "soon"})),
+            wake_up("w2", json!({"delaySeconds": 60, "prompt": goal})),
+            wake_up(
+                "w3",
+                json!({"delaySeconds": 60, "reason": "soon", "prompt": goal}),
+            ),
+            Some(text("round 1 done")),
+            // Stopping needs neither.
+            wake_up("w4", json!({"stop": true})),
+            Some(text("stopped")),
+        ],
+    )]);
+    let session = &fixture.session;
+    let lane = round_text(goal);
+    let job = session
+        .iterative_jobs()
+        .unwrap()
+        .start_self_paced(goal, None)
+        .unwrap();
+    pass(1).await;
+    let requests = fixture.seen.of(&lane);
+    assert_eq!(requests.len(), 4);
+    assert_eq!(
+        texts(&last_tool_result(&requests[1].context)),
+        [
+            "Give prompt, the text the wake-up brings back when it is due, or set stop to end the loop."
+        ]
+    );
+    assert_eq!(
+        texts(&last_tool_result(&requests[2].context)),
+        [
+            "Give reason, one short sentence on why you chose this delay, or set stop to end the loop."
+        ]
+    );
+    assert_eq!(
+        texts(&last_tool_result(&requests[3].context)),
+        ["The loop continues with round 2 in 60 seconds."]
+    );
+    pass(61).await;
+    finished(&job).await;
+    assert_eq!(job.snapshot().status, JobStatus::Completed);
+    assert_eq!(job.snapshot().iteration, 2);
+    let requests = fixture.seen.of(&lane);
+    assert_eq!(
+        texts(&last_tool_result(&requests[5].context)),
+        ["The loop ends after round 2."]
+    );
+}
+
 /// Two `ScheduleWakeup` calls of one answer take effect in its order, every
 /// time: a stop after a wake-up leaves none pending, and the second of two
 /// wake-ups is the one that waits.
@@ -550,7 +643,7 @@ async fn two_wake_up_calls_of_one_answer_take_effect_in_its_order() {
         let mut answer = tool_call(
             "w1",
             "ScheduleWakeup",
-            json!({"delaySeconds": 60, "prompt": "WAKE-ONE"}),
+            json!({"delaySeconds": 60, "prompt": "WAKE-ONE", "reason": "first"}),
         );
         answer
             .content
@@ -568,7 +661,9 @@ async fn two_wake_up_calls_of_one_answer_take_effect_in_its_order() {
             vec![
                 Some(answer(json!({"stop": true}))),
                 Some(text("stopped")),
-                Some(answer(json!({"delaySeconds": 120, "prompt": "WAKE-TWO"}))),
+                Some(answer(
+                    json!({"delaySeconds": 120, "prompt": "WAKE-TWO", "reason": "second"}),
+                )),
                 Some(text("replaced")),
             ],
         )]);

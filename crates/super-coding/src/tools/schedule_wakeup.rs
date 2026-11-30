@@ -118,6 +118,14 @@ impl AgentTool for ScheduleWakeupTool {
                 crate::wakeup::MAX_DELAY_SECONDS
             )
         })?;
+        if reason
+            .as_deref()
+            .is_none_or(|reason| reason.trim().is_empty())
+        {
+            anyhow::bail!(
+                "Give reason, one short sentence on why you chose this delay, or set stop to end the loop."
+            );
+        }
         let scheduled = wakeups
             .schedule(WakeupRequest {
                 delay_seconds: delay,
