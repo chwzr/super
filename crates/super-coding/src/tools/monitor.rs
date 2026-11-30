@@ -450,7 +450,7 @@ async fn watch_socket(
                 let line = match message {
                     Some(Ok(Message::Text(text))) => text.to_string(),
                     Some(Ok(Message::Binary(bytes))) => {
-                        format!("[binary frame of {} bytes]", bytes.len())
+                        format!("[binary frame, {} bytes]", bytes.len())
                     }
                     Some(Ok(Message::Close(frame))) => {
                         let summary = match frame {

@@ -501,7 +501,7 @@ async fn a_websocket_source_turns_frames_into_events_until_it_closes() {
     let messages = collect(&session, &seen);
     assert_eq!(
         events_of(&messages),
-        ["build started\nstep 1 of 2", "[binary frame of 3 bytes]"]
+        ["build started\nstep 1 of 2", "[binary frame, 3 bytes]"]
     );
     assert_eq!(
         notified_task(&notice).unwrap().status,
@@ -514,7 +514,7 @@ async fn a_websocket_source_turns_frames_into_events_until_it_closes() {
     let output = std::fs::read_to_string(result.details["outputFile"].as_str().unwrap()).unwrap();
     assert_eq!(
         output,
-        "build started\nstep 1 of 2\n[binary frame of 3 bytes]\n"
+        "build started\nstep 1 of 2\n[binary frame, 3 bytes]\n"
     );
     server.await.unwrap();
 
