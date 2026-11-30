@@ -23,8 +23,11 @@ native-tools = [
   "dep:image",
   "dep:libc",
   "dep:jsonschema",
+  "dep:regex",
   "dep:similar",
   "dep:tempfile",
+  "dep:tree-sitter",
+  "dep:tree-sitter-bash",
   "dep:xxhash-rust",
   "tokio/rt",
   "tokio/process",
@@ -50,8 +53,13 @@ base64 = { workspace = true, optional = true }
 dirs = { workspace = true, optional = true }
 image = { workspace = true, optional = true }
 libc = { workspace = true, optional = true }
+regex = { workspace = true, optional = true }
 similar = { workspace = true, optional = true }
 tempfile = { workspace = true, optional = true }
+# The shell grammar the read-only check of Bash commands reads a line with.
+# Both bring C code, so only the native tools get them.
+tree-sitter = { workspace = true, optional = true }
+tree-sitter-bash = { workspace = true, optional = true }
 xxhash-rust = { workspace = true, optional = true }
 
 [dev-dependencies]
