@@ -107,6 +107,14 @@ impl AgentType {
         self.name == FORK && self.source == AgentTypeSource::BuiltIn
     }
 
+    /// Whether a child of this type runs only shell commands that read: the
+    /// built-in `Explore` and `Plan`. `Bash` and `Monitor` refuse it any
+    /// other command before it runs. A type from a definition file is not
+    /// held to this, also one that replaces `Explore` or `Plan`.
+    pub fn runs_read_only_commands(&self) -> bool {
+        self.source == AgentTypeSource::BuiltIn && matches!(self.name.as_str(), EXPLORE | PLAN)
+    }
+
     /// Whether a child of this type may start agents of its own (when it is
     /// not as deep as agents may nest).
     pub fn can_start_agents(&self) -> bool {
@@ -324,6 +332,36 @@ mod tests {
         assert!(!explore.can_start_agents());
         assert!(types[0].can_start_agents());
         assert!(types[3].is_fork() && !types[3].can_start_agents());
+    }
+
+    #[test]
+    fn only_the_built_in_explore_and_plan_run_only_commands_that_read() {
+        let held: Vec<(String, bool)> = built_in_types()
+            .iter()
+            .map(|known| (known.name.clone(), known.runs_read_only_commands()))
+            .collect();
+        assert_eq!(
+            held,
+            [
+                (GENERAL_PURPOSE.to_string(), false),
+                (EXPLORE.to_string(), true),
+                (PLAN.to_string(), true),
+                (FORK.to_string(), false),
+            ]
+        );
+        // A definition file's type is not held to it, also where it takes
+        // the place of a built-in type.
+        let path = Path::new("/p/.super/agents/Explore.md");
+        let own = parse_definition(
+            path,
+            "---\nname: Explore\n---\nLook.",
+            AgentTypeSource::Project(path.to_path_buf()),
+        )
+        .unwrap();
+        let types = with_definitions(&[own]);
+        assert_eq!(types[1].name, EXPLORE);
+        assert!(!types[1].runs_read_only_commands());
+        assert!(types[2].runs_read_only_commands());
     }
 
     #[test]

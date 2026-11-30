@@ -5,6 +5,9 @@
 //!   same shell, profile and prefix, and the folder a `cd` left the main
 //!   session in. Every line it writes to stdout is an event; what it writes
 //!   to stderr goes to the task's output file only, where stdout goes too.
+//!   In a session that runs only commands that read, a command that is not
+//!   read-only is refused before it runs, as `Bash` refuses it
+//!   ([`command_check::refusal`]).
 //! - `ws` opens a WebSocket. Every text frame is an event; a binary frame
 //!   becomes a short marker line; a close from the server ends the watch.
 //!   An error on the socket is told in a notice of its own before the
@@ -40,6 +43,7 @@ use std::process::Stdio;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 use super_agent::placeholder;
+use super_agent::tools::command_check;
 use super_agent::tools::command_rules;
 use super_agent::tools::shell::{self, ShellProcess};
 use super_agent::{AgentTool, ToolResult, ToolUpdateSink};
@@ -276,12 +280,18 @@ impl AgentTool for MonitorTool {
         let timeout = Duration::from_millis(timeout_ms);
         match source {
             Source::Command(command) => {
-                let file = open_output()?;
                 let settings = session.settings();
                 let shell_path = settings
                     .shell_path
                     .as_deref()
                     .filter(|path| !path.trim().is_empty());
+                if session.tool_session().read_only_commands
+                    && let Some(refusal) =
+                        command_check::refusal(self.name(), &command, &shell::resolve(shell_path))
+                {
+                    anyhow::bail!("{refusal}");
+                }
+                let file = open_output()?;
                 let directory = session
                     .tool_session()
                     .shell

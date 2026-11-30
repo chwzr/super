@@ -1487,3 +1487,59 @@ async fn a_stored_agent_of_a_type_file_that_replaced_a_built_in_type_needs_that_
     with_file.set_agent_resources(resources());
     send(&with_file).await.unwrap();
 }
+
+/// An agent of the built-in type `Explore` that is loaded again from its
+/// stored session is held to commands that read, as it was when it
+/// started.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_stored_explore_agent_loaded_again_still_runs_only_commands_that_read() {
+    use super_agent::tools::command_check::{not_read_only, refusal_text};
+
+    let directory = tempfile::tempdir().unwrap();
+    let sessions = directory.path().join("sessions");
+    let (stream, _seen) = lanes(vec![("look", vec![Some(text("looked"))])]);
+    let first = main_session(
+        stored_manager(directory.path(), &sessions),
+        stream.clone(),
+        core_tools(directory.path()),
+    );
+    let mut look = request("Ex", "look", false);
+    look.agent_type = Some("Explore".into());
+    registry(&first)
+        .start(look, "call_1", CancellationToken::new())
+        .await
+        .unwrap();
+    let ex = registry(&first).list()[0].clone();
+    let main_file = session_file(&first);
+    drop(first);
+
+    let again = main_session(
+        SessionManager::open(&main_file).unwrap(),
+        stream,
+        core_tools(directory.path()),
+    );
+    let loaded = registry(&again).session_of(&ex.id).unwrap();
+    assert!(loaded.tool_session().read_only_commands);
+    let bash = loaded
+        .offered_tools()
+        .into_iter()
+        .find(|tool| tool.name() == "Bash")
+        .unwrap();
+    let command = "touch made.txt";
+    let error = bash
+        .execute(
+            "call_2",
+            json!({"command": command}),
+            CancellationToken::new(),
+            None,
+        )
+        .await
+        .expect_err("refused");
+    let shell = super_agent::tools::shell::resolve(None);
+    let found = not_read_only(command, &shell).unwrap();
+    assert_eq!(error.to_string(), refusal_text("Bash", &found));
+    assert!(!directory.path().join("made.txt").exists());
+    // The main session it belongs to runs the command.
+    assert!(!again.tool_session().read_only_commands);
+}

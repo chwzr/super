@@ -3497,6 +3497,234 @@ async fn a_message_that_reaches_an_agent_after_its_last_turn_belongs_to_its_run(
     assert_eq!(notices_in(&collected), 1);
 }
 
+/// What `Bash` or `Monitor` answers to `command` in a session that runs
+/// only commands that read, for the shell the tests' tools run.
+#[cfg(unix)]
+fn refused(tool: &str, command: &str) -> String {
+    use super_agent::tools::command_check::{not_read_only, refusal_text};
+    let shell = super_agent::tools::shell::resolve(None);
+    let found = not_read_only(command, &shell).expect("the command is not read-only");
+    refusal_text(tool, &found)
+}
+
+/// Run the tool `name` of `session` with `args`, as a call of its model.
+#[cfg(unix)]
+async fn run_tool(session: &AgentSession, name: &str, args: Value) -> anyhow::Result<ToolResult> {
+    let tool = session
+        .offered_tools()
+        .into_iter()
+        .find(|tool| tool.name() == name)
+        .unwrap_or_else(|| panic!("the session offers {name}"));
+    let args = tool.prepare_arguments(args);
+    tool.execute("call", args, CancellationToken::new(), None)
+        .await
+}
+
+/// The command of an Explore agent that is not read-only is refused before
+/// it runs, in `Bash` and in `Monitor`, and the agent goes on with the
+/// refusal as the call's result.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_explore_agent_gets_a_command_that_is_not_read_only_refused() {
+    let watch = "while true; do date >> made.txt; sleep 1; done";
+    let fixture = fixture_with(
+        core_tools,
+        vec![
+            (
+                "main",
+                vec![
+                    Some(tool_call(
+                        "call_1",
+                        "Agent",
+                        json!({"description": "Look", "prompt": "look around", "subagent_type": "Explore", "run_in_background": false}),
+                    )),
+                    Some(text("done")),
+                ],
+            ),
+            (
+                "look around",
+                vec![
+                    Some(tool_call(
+                        "b1",
+                        "Bash",
+                        json!({"command": "ls && touch made.txt"}),
+                    )),
+                    Some(tool_call("b2", "Bash", json!({"command": "ls -a"}))),
+                    Some(tool_call(
+                        "m1",
+                        "Monitor",
+                        json!({"description": "Watch", "timeout_ms": 1000, "command": watch}),
+                    )),
+                    Some(text("the report")),
+                ],
+            ),
+        ],
+    );
+    let folder = fixture.directory.path().to_path_buf();
+    std::fs::write(folder.join("a.txt"), "one\n").unwrap();
+    fixture
+        .session
+        .prompt(vec![AgentMessage::user("main")])
+        .await;
+
+    let child = fixture.seen.of("look around");
+    assert_eq!(child.len(), 4);
+    // The agent is told it is read-only, as before.
+    assert!(
+        child[0]
+            .context
+            .system_prompt
+            .as_deref()
+            .unwrap_or_default()
+            .starts_with(&prompt_todo("AgentType.Explore.instructions"))
+    );
+    // The command that writes was refused with the refusal's text.
+    let writing = last_tool_result(&child[1].context);
+    assert!(writing.is_error);
+    assert_eq!(texts(&writing), [refused("Bash", "ls && touch made.txt")]);
+    // The command that reads ran.
+    let reading = last_tool_result(&child[2].context);
+    assert!(!reading.is_error, "{:?}", texts(&reading));
+    assert!(texts(&reading)[0].contains("a.txt"));
+    // The monitor's command was refused too, and no task started.
+    let watching = last_tool_result(&child[3].context);
+    assert!(watching.is_error);
+    assert_eq!(texts(&watching), [refused("Monitor", watch)]);
+    let agent = fixture.registry().list().pop().unwrap();
+    let explore = fixture.registry().session_of(&agent.id).unwrap();
+    assert!(explore.background_tasks().list().is_empty());
+    // Nothing of the two commands ran.
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(!folder.join("made.txt").exists());
+    // The agent's report reached its parent.
+    let main = fixture.seen.of("main");
+    assert_eq!(texts(&last_tool_result(&main[1].context))[0], "the report");
+}
+
+/// Only the built-in `Explore` and `Plan` are held to commands that read:
+/// not the main session, not another type, and not a type of a definition
+/// file, also one that takes the name of `Explore`.
+#[cfg(unix)]
+#[tokio::test]
+async fn only_the_built_in_explore_and_plan_run_only_commands_that_read() {
+    let fixture = fixture_with(core_tools, Vec::new()).quiet();
+    let session = fixture.session.clone();
+    let folder = fixture.directory.path().to_path_buf();
+    let quiet = |child: Arc<AgentSession>| {
+        child.set_turn_starter(Some(Arc::new(|_turn| {})));
+        child
+    };
+    let watch = |file: &str| {
+        json!({
+            "description": "Watch",
+            "timeout_ms": 1000,
+            "command": format!("echo seen >> {file}"),
+        })
+    };
+
+    assert!(!session.tool_session().read_only_commands);
+    for name in ["Explore", "Plan"] {
+        let agent_type = type_named(&session, name);
+        assert!(agent_type.runs_read_only_commands(), "{name}");
+        let child = quiet(child_of(&session, &agent_type, 1));
+        assert!(child.tool_session().read_only_commands, "{name}");
+
+        let made = format!("made-by-{name}.txt");
+        let touch = format!("touch {made}");
+        let error = run_tool(&child, "Bash", json!({"command": touch}))
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), refused("Bash", &touch), "{name}");
+        // In the background too.
+        let error = run_tool(
+            &child,
+            "Bash",
+            json!({"command": touch, "run_in_background": true}),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.to_string(), refused("Bash", &touch), "{name}");
+        let error = run_tool(&child, "Monitor", watch(&made)).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            refused("Monitor", &format!("echo seen >> {made}")),
+            "{name}"
+        );
+        assert!(child.background_tasks().list().is_empty(), "{name}");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!folder.join(&made).exists(), "{name}");
+
+        // What only reads runs: a command, a `cd`, and a monitor's command.
+        let listed = run_tool(&child, "Bash", json!({"command": "cd . && ls -a"}))
+            .await
+            .unwrap();
+        assert!(!listed.is_error, "{name}");
+        let monitor = json!({"description": "Watch", "timeout_ms": 1000, "command": "echo seen"});
+        let watched = run_tool(&child, "Monitor", monitor).await.unwrap();
+        assert!(!watched.is_error, "{name}");
+        assert_eq!(child.background_tasks().list().len(), 1, "{name}");
+        // A monitor of a socket runs no command and is not asked: it
+        // fails at the address, not with the refusal.
+        let socket = json!({"description": "Watch", "timeout_ms": 1000, "ws": {"url": "ws://127.0.0.1:1/x"}});
+        let error = run_tool(&child, "Monitor", socket).await.unwrap_err();
+        assert!(
+            error.to_string().contains("ws://127.0.0.1:1/x"),
+            "{name}: {error}"
+        );
+        child.stop_background_tasks();
+    }
+
+    // A child of a session that is held to reading is held to it too,
+    // whatever its type.
+    let explore = quiet(child_of(&session, &type_named(&session, "Explore"), 1));
+    let inner = quiet(child_of(
+        &explore,
+        &type_named(&session, "general-purpose"),
+        2,
+    ));
+    assert!(inner.tool_session().read_only_commands);
+    let error = run_tool(&inner, "Bash", json!({"command": "touch made-inside.txt"}))
+        .await
+        .unwrap_err();
+    assert_eq!(error.to_string(), refused("Bash", "touch made-inside.txt"));
+    assert!(!folder.join("made-inside.txt").exists());
+
+    // The other built-in types run every command.
+    for name in ["general-purpose", "fork"] {
+        let agent_type = type_named(&session, name);
+        assert!(!agent_type.runs_read_only_commands(), "{name}");
+        let child = quiet(child_of(&session, &agent_type, 1));
+        assert!(!child.tool_session().read_only_commands, "{name}");
+        let made = format!("made-by-{name}.txt");
+        run_tool(&child, "Bash", json!({"command": format!("touch {made}")}))
+            .await
+            .unwrap();
+        assert!(folder.join(&made).exists(), "{name}");
+    }
+
+    // A type of a definition file is not checked, whatever its name is.
+    for name in ["Explore", "Plan", "reviewer"] {
+        let path = folder.join(format!("{name}.md"));
+        let own = parse_definition(
+            &path,
+            &format!("---\nname: {name}\ntools: Read, Bash, Monitor\n---\nLook."),
+            AgentTypeSource::User(path.clone()),
+        )
+        .unwrap();
+        assert!(!own.runs_read_only_commands(), "{name}");
+        let child = quiet(child_of(&session, &own, 1));
+        assert!(!child.tool_session().read_only_commands, "{name}");
+        let made = format!("made-by-own-{name}.txt");
+        run_tool(&child, "Bash", json!({"command": format!("touch {made}")}))
+            .await
+            .unwrap();
+        assert!(folder.join(&made).exists(), "{name}");
+        let watched = run_tool(&child, "Monitor", watch(&made)).await.unwrap();
+        assert!(!watched.is_error, "{name}");
+        child.stop_background_tasks();
+    }
+}
+
 /// One answer with a call for each of `calls`: its id, tool and arguments.
 #[cfg(unix)]
 fn tool_calls(calls: Vec<(&str, &str, Value)>) -> AssistantMessage {

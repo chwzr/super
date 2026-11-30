@@ -1200,3 +1200,125 @@ fn under_powershell_cmd_and_an_unknown_shell_every_command_runs_alone() {
         ExecutionMode::Sequential
     );
 }
+
+/// A Bash tool for `directory` in a session that runs only commands that
+/// read.
+fn read_only_tool(directory: &Path) -> BashTool {
+    let mut bash = BashTool::new(directory.to_path_buf());
+    bash.session.read_only_commands = true;
+    bash
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_session_that_only_reads_gets_a_writing_command_refused_before_it_runs() {
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::write(directory.path().join("a.txt"), "one\n").unwrap();
+    let bash = read_only_tool(directory.path());
+    let shell = bash.shell();
+
+    for command in [
+        "touch made.txt",
+        "ls && echo x > made.txt",
+        "cat a.txt; rm a.txt",
+        "f=made.txt; touch $f",
+    ] {
+        let error = run(&bash, json!({"command": command}))
+            .await
+            .expect_err(command)
+            .to_string();
+        let found = command_check::not_read_only(command, &shell).expect(command);
+        assert_eq!(
+            error,
+            command_check::refusal_text("Bash", &found),
+            "{command}"
+        );
+    }
+    // Nothing of them ran.
+    assert!(!directory.path().join("made.txt").exists());
+    assert!(directory.path().join("a.txt").exists());
+
+    // A command that only reads runs, and so does a `cd`.
+    let read = run(&bash, json!({"command": "cat a.txt"})).await.unwrap();
+    assert_eq!(read.output_text(), "one");
+    let moved = run(&bash, json!({"command": "cd / && pwd"})).await.unwrap();
+    assert_eq!(moved.output_text(), "/");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_refused_command_starts_no_background_task() {
+    let directory = tempfile::tempdir().unwrap();
+    let host = FakeHost::new(directory.path());
+    let mut bash = background_tool(directory.path(), &host);
+    bash.session.read_only_commands = true;
+    let shell = bash.shell();
+
+    let command = "touch made.txt";
+    let error = run(
+        &bash,
+        json!({"command": command, "run_in_background": true}),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    let found = command_check::not_read_only(command, &shell).unwrap();
+    assert_eq!(error, command_check::refusal_text("Bash", &found));
+    assert!(host.started.lock().unwrap().is_empty());
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(!directory.path().join("made.txt").exists());
+
+    // A command that only reads may run in the background.
+    let result = run(&bash, json!({"command": "ls", "run_in_background": true}))
+        .await
+        .unwrap();
+    assert_eq!(result.details["backgroundTaskId"], "b0");
+    host.end_of("b0").await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_session_that_is_not_held_to_reading_runs_every_command() {
+    let directory = tempfile::tempdir().unwrap();
+    let bash = BashTool::new(directory.path().to_path_buf());
+    assert!(!bash.session.read_only_commands);
+    run(&bash, json!({"command": "touch made.txt"}))
+        .await
+        .unwrap();
+    assert!(directory.path().join("made.txt").exists());
+}
+
+#[tokio::test]
+async fn under_a_shell_the_check_does_not_read_nothing_is_refused() {
+    // Neither shell is there to run, so each call fails at its start, with
+    // what the system says of the program and not with the refusal.
+    for shell in [
+        "/nonexistent-super-test/pwsh.exe",
+        "/nonexistent-super-test/powershell.exe",
+        "/nonexistent-super-test/cmd.exe",
+        "/nonexistent-super-test/nu",
+    ] {
+        let mut bash = read_only_tool(&std::env::temp_dir());
+        bash.shell_path = Some(shell.into());
+        let command = "Remove-Item made.txt";
+        assert_eq!(
+            command_check::refusal("Bash", command, &bash.shell()),
+            None,
+            "{shell}"
+        );
+        let error = run(&bash, json!({"command": command}))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("nonexistent-super-test"), "{shell}: {error}");
+    }
+    // A POSIX shell that is not there refuses first.
+    let mut bash = read_only_tool(&std::env::temp_dir());
+    bash.shell_path = Some("/nonexistent-super-test/bash".into());
+    let error = run(&bash, json!({"command": "rm made.txt"}))
+        .await
+        .unwrap_err()
+        .to_string();
+    let found = command_check::not_read_only("rm made.txt", &bash.shell()).unwrap();
+    assert_eq!(error, command_check::refusal_text("Bash", &found));
+}

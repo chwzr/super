@@ -77,6 +77,10 @@ pub struct ToolSession {
     /// The session's background tasks, for `Bash` with `run_in_background`.
     /// `None` outside a session.
     pub tasks: Option<Arc<dyn TaskHost>>,
+    /// The session runs only shell commands that read: `Bash` refuses any
+    /// other command before it runs. A session sets it for an agent that is
+    /// read-only by its type.
+    pub read_only_commands: bool,
 }
 
 impl ToolSession {

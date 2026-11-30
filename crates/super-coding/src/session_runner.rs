@@ -200,6 +200,9 @@ struct ChildSpec {
     /// The child's base tools, before they are bound to it.
     tools: Vec<DynTool>,
     settings: Settings,
+    /// The child runs only shell commands that read
+    /// ([`AgentType::runs_read_only_commands`]).
+    read_only_commands: bool,
 }
 
 /// What a workflow run or a job asks of
@@ -622,11 +625,14 @@ impl AgentSession {
             sink,
             subagents_allowed,
             false,
+            false,
         )
     }
 
     /// A session; `child` for a child agent's, whose shell starts every
-    /// command in the session folder instead of where a `cd` left it.
+    /// command in the session folder instead of where a `cd` left it, and
+    /// `read_only_commands` for a child that runs only shell commands that
+    /// read.
     #[allow(clippy::too_many_arguments)]
     fn construct(
         manager: SessionManager,
@@ -640,6 +646,7 @@ impl AgentSession {
         sink: SessionEventSink,
         subagents_allowed: bool,
         child: bool,
+        read_only_commands: bool,
     ) -> Arc<Self> {
         let totals = manager.usage_totals();
         let session = Arc::new_cyclic(|weak_self| AgentSession {
@@ -716,6 +723,7 @@ impl AgentSession {
             // A `cd` carries over in the main session only.
             shell: (!child).then(|| Arc::new(ShellDirectory::new())),
             tasks: Some(session.background_tasks().host()),
+            read_only_commands,
         };
         assert!(session.tool_session.set(tool_session).is_ok());
         let this = Arc::downgrade(&session);
@@ -2716,6 +2724,7 @@ impl AgentSession {
                 system_prompt,
                 tools: self.base_tools_here(),
                 settings,
+                read_only_commands: false,
             },
         );
         // Its `Skill` tool loads the parent's skills.
@@ -2753,7 +2762,9 @@ impl AgentSession {
     /// it gets the agent tools when its type may start agents and it is not
     /// as deep as agents nest, else `SendMessage` only, to write to main. It
     /// is stored in this session's folder of agents as `<id>.jsonl`, and an
-    /// agent with a worktree works there.
+    /// agent with a worktree works there. An agent of a type that is held
+    /// to reading ([`AgentType::runs_read_only_commands`]) gets a shell
+    /// command that is not read-only refused by `Bash` and `Monitor`.
     pub(crate) fn create_agent_session(
         self: &Arc<Self>,
         child: AgentChild<'_>,
@@ -2934,6 +2945,7 @@ impl AgentSession {
                 system_prompt,
                 tools,
                 settings,
+                read_only_commands: setup.agent_type.runs_read_only_commands(),
             },
         );
         // The type's list of tools holds for the tools the session adds
@@ -3014,6 +3026,9 @@ impl AgentSession {
             sink,
             false,
             true,
+            // A child of a session that runs only commands that read is
+            // held to the same.
+            spec.read_only_commands || self.tool_session().read_only_commands,
         );
         assert!(child.event_relay.set(relay).is_ok());
         child.set_tool_selection(self.tool_selection());

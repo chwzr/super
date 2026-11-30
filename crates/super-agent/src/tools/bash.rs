@@ -33,6 +33,10 @@
 //!   read-only by the check of [`crate::tools::read_only`], holds no `cd`,
 //!   `pushd`, `popd` or `chdir`, and does not run in the background. Every
 //!   other call runs alone, in its place.
+//! - In a session that runs only commands that read
+//!   ([`ToolSession::read_only_commands`]) a command that is not read-only
+//!   is refused before it runs ([`command_check::refusal`]). This holds for
+//!   a POSIX shell and fish; under another shell nothing is checked.
 //! - `dangerouslyDisableSandbox` is accepted and has no effect: there is no
 //!   sandbox.
 
@@ -831,6 +835,11 @@ impl AgentTool for BashTool {
         let command = args["command"].as_str().unwrap_or_default().to_string();
         if command.trim().is_empty() {
             anyhow::bail!("command is empty; give the command to run.");
+        }
+        if self.session.read_only_commands
+            && let Some(refusal) = command_check::refusal(self.name(), &command, &self.shell())
+        {
+            anyhow::bail!("{refusal}");
         }
         let background = args["run_in_background"].as_bool().unwrap_or(false);
         let timeout_ms = time_limit(args["timeout"].as_f64(), background)?;
