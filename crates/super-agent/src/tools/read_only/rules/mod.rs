@@ -1,10 +1,17 @@
 //! The rules single commands have beyond the lists: what `find`, `printf`,
-//! `jq`, docker and a test in double brackets may hold.
+//! `jq`, docker and a test in double brackets may hold. The commands with
+//! checked options have theirs in the modules below.
 
 use regex::Regex;
 
 use super::record::holds_placeholder;
 use super::tables::tables;
+
+mod entries;
+pub(crate) mod git;
+mod sed;
+
+pub(crate) use entries::of_entry;
 
 /// The shape the whole text of the entry `name` must have, if it has one.
 /// Only `hostname` has: options alone, so no name can be set.

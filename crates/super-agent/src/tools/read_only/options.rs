@@ -21,6 +21,9 @@ pub(crate) fn pass(text: &str) -> bool {
     };
     let arguments = &words[entry.key.len()..];
     let command = words[0].as_str();
+    if entry.name == "git ls-remote" && !rules::git::ls_remote_takes(arguments) {
+        return false;
+    }
     let expands = |word: &String| {
         word.contains('$') || (word.contains('{') && (word.contains(',') || word.contains("..")))
     };
@@ -38,8 +41,12 @@ pub(crate) fn pass(text: &str) -> bool {
         }
     };
     // A command the file marks as having a rule of its own does not pass
-    // by its list alone.
-    shape_fits && !entry.has_a_rule_of_its_own
+    // without one.
+    shape_fits
+        && match rules::of_entry(&entry.name) {
+            Some(rule) => rule(text, arguments),
+            None => !entry.has_a_rule_of_its_own,
+        }
 }
 
 /// A word that looks like an option where a value is expected.

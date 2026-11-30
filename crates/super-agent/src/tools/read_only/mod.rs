@@ -26,6 +26,7 @@ macro_rules! regex {
 
 mod command;
 mod options;
+mod raw;
 mod record;
 mod rules;
 mod scan;
