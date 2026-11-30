@@ -520,6 +520,22 @@ For commands that are harder to parse at a glance (piped commands, obscure flags
         r#"Optional timeout in milliseconds (max 600000 for a foreground command)"#,
     ),
     (
+        "Bash.refused.read_only",
+        r#"SUPER_PROMPT_TODO(Bash.refused.read_only)"#,
+    ),
+    (
+        "Bash.refused.read_only.compound",
+        r#"SUPER_PROMPT_TODO(Bash.refused.read_only.compound)"#,
+    ),
+    (
+        "Bash.refused.read_only.part",
+        r#"SUPER_PROMPT_TODO(Bash.refused.read_only.part)"#,
+    ),
+    (
+        "Bash.refused.read_only.plain",
+        r#"SUPER_PROMPT_TODO(Bash.refused.read_only.plain)"#,
+    ),
+    (
         "Edit.description",
         r#"Performs exact string replacement in a file.
 
