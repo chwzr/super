@@ -374,6 +374,62 @@ async fn a_monitor_ends_at_its_time_limit_with_one_notice() {
     );
 }
 
+/// The schema lists `timeout_ms` as required, and a call without it is
+/// taken all the same and watches for five minutes.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_monitor_called_without_a_time_limit_watches_for_five_minutes() {
+    let directory = tempfile::tempdir().unwrap();
+    let session = quiet_session(directory.path());
+    let tool = monitor(&session, quick_limits());
+    let schema = tool.parameters();
+    assert_eq!(schema["required"], json!(["description", "timeout_ms"]));
+    assert_eq!(schema["properties"]["timeout_ms"]["default"], 300_000);
+    for given in [
+        json!({"description": "Watch", "command": "true"}),
+        json!({"description": "Watch", "command": "true", "timeout_ms": null}),
+    ] {
+        // As the agent's loop checks a call: prepared, then held against
+        // the schema.
+        let prepared = tool.prepare_arguments(given.clone());
+        assert_eq!(prepared["timeout_ms"], 300_000, "{given}");
+        super_agent::validate::validate_arguments(&schema, &prepared)
+            .unwrap_or_else(|error| panic!("{given}: {error}"));
+        let result = call(&tool, "call_default", prepared).await.unwrap();
+        assert_eq!(result.details["timeoutMs"], 300_000);
+        let id = result.details["taskId"].as_str().unwrap();
+        assert!(result.output_text().starts_with(&format!(
+            "The monitor runs as task {id} for up to 300000 ms."
+        )));
+    }
+    // A time limit that is given stays, and one that is too short is
+    // still refused.
+    let prepared = tool
+        .prepare_arguments(json!({"description": "x", "command": "true", "timeout_ms": "2000"}));
+    assert_eq!(prepared["timeout_ms"], 2000);
+    assert!(
+        super_agent::validate::validate_arguments(
+            &schema,
+            &tool.prepare_arguments(
+                json!({"description": "x", "command": "true", "timeout_ms": 500})
+            )
+        )
+        .is_err()
+    );
+    // The other required field stays required.
+    assert!(
+        super_agent::validate::validate_arguments(
+            &schema,
+            &tool.prepare_arguments(json!({"command": "true"}))
+        )
+        .is_err()
+    );
+    eventually("the monitors ended", || {
+        !session.background_tasks().has_running()
+    })
+    .await;
+}
+
 // The handshake callback's error type is the library's.
 #[allow(clippy::result_large_err)]
 #[tokio::test]

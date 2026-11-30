@@ -165,6 +165,11 @@ impl AgentTool for MonitorTool {
         if let Some(object) = args.as_object_mut() {
             super_agent::tools::arguments::drop_nulls(object, &["timeout_ms", "command", "ws"]);
             super_agent::tools::arguments::integer(object, "timeout_ms");
+            // The schema lists `timeout_ms` as required, and a call without
+            // it is taken all the same: it watches for the default time.
+            object
+                .entry("timeout_ms")
+                .or_insert_with(|| json!(DEFAULT_TIMEOUT_MS));
             if let Some(Value::Object(ws)) = object.get_mut("ws") {
                 super_agent::tools::arguments::drop_nulls(ws, &["protocols"]);
             }
