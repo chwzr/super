@@ -57,7 +57,7 @@ A fork keeps its tool output out of your context. If you are the fork, execute d
 
 - The agent's final report is not shown to the user — relay what matters.
 - Use SendMessage with the agent's ID or name to continue a previously spawned agent with its context intact; a new Agent call starts fresh (except subagent_type: "fork", which inherits your context).
-- Each agent type's model, reasoning effort, and tools come from its definition (`.super/agents/*.md` frontmatter or SDK `agents`).
+- Each agent type's model, reasoning effort, and tools come from its definition (`.super/agents/*.md` or `~/.super/agent/agents/*.md` frontmatter); no agent gets Workflow, ScheduleWakeup, EnterWorktree or ExitWorktree.
 - `isolation: "worktree"` gives the agent its own git worktree (auto-cleaned if unchanged).
 - Subagents run in the background by default; you'll be notified when one completes. Pass `run_in_background: false` only when your very next action depends on the result and nothing else could usefully happen while it runs — otherwise background it so the user can interject. Never fabricate or predict a pending agent's results — the notification is never something you write yourself; if the user asks before it arrives, say it's still running."#,
     ),
