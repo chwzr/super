@@ -6,6 +6,7 @@ pub mod files;
 pub mod image;
 pub mod mutation_queue;
 pub mod path;
+pub mod pdf;
 pub mod read;
 pub mod shell;
 pub mod truncate;

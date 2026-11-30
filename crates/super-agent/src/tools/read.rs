@@ -1,7 +1,8 @@
 //! Read tool: the numbered lines of a text file within a line, size and
-//! token limit, and images as attachments, made smaller when they are too
-//! large. Every read is recorded in the session's file record, which Edit
-//! and Write consult.
+//! token limit, images as attachments, made smaller when they are too
+//! large, and the pages of a PDF as images ([`crate::tools::pdf`]). Every
+//! read is recorded in the session's file record, which Edit and Write
+//! consult.
 //!
 //! Limits:
 //! - a read returns [`DEFAULT_LINES`] lines unless it sets `limit`;
@@ -11,7 +12,11 @@
 //!   file above that returns the first part that fits and a notice, a read
 //!   with `offset` or `limit` above it is refused;
 //! - `allow_large` raises both limits to [`LARGE_READ_PERCENT`] percent of the
-//!   context's free room, when that is more.
+//!   context's free room, when that is more;
+//! - a PDF is read by its pages: `pages` names one page or a range, at most
+//!   [`pdf::MAX_PAGES_PER_READ`] a read, and a PDF of more than
+//!   [`pdf::MAX_PAGES_WITHOUT_RANGE`] pages is not read without it. `pages`
+//!   on any other file is refused.
 //!
 //! Tokens are counted with [`crate::tokens::estimate_tokens_text`], about four
 //! bytes of text to the token.
@@ -21,9 +26,10 @@ use crate::tokens::{BYTES_PER_TOKEN, estimate_tokens_text};
 use crate::tool::{AgentTool, DynTool, ToolResult, ToolSession, ToolUpdateSink};
 use crate::tools::arguments;
 use crate::tools::files::{fingerprint, record_of, remember, streaming_fingerprint};
-use crate::tools::image::{ImageFitError, MAX_IMAGE_SIDE, fit_image};
+use crate::tools::image::{ImageFitError, MAX_IMAGE_SIDE, base64_len, fit_image};
 use crate::tools::mutation_queue::lock_path;
 use crate::tools::path::{absolute, file_key};
+use crate::tools::pdf::{self, PdfPrograms};
 use crate::tools::truncate::format_size;
 use base64::Engine;
 use serde_json::{Value, json};
@@ -49,6 +55,8 @@ pub struct ReadTool {
     pub cwd: PathBuf,
     /// The session this tool reads for; [`AgentTool::for_session`] binds it.
     pub session: ToolSession,
+    /// The programs that read a PDF.
+    pub pdf: PdfPrograms,
 }
 
 impl ReadTool {
@@ -57,7 +65,67 @@ impl ReadTool {
         Self {
             cwd,
             session: ToolSession::new(),
+            pdf: PdfPrograms::default(),
         }
+    }
+
+    /// The pages of the PDF at `path` that `pages` asks for, or all of a
+    /// short PDF, as images.
+    async fn read_pdf(
+        &self,
+        path: &Path,
+        key: PathBuf,
+        meta: &std::fs::Metadata,
+        pages: Option<&str>,
+        cancel: &CancellationToken,
+    ) -> anyhow::Result<ToolResult> {
+        let asked = pages.map(pdf::parse_pages).transpose()?;
+        let total = self.pdf.page_count(path, cancel).await?;
+        let range = pdf::pages_to_read(path, total, asked)?;
+        let drawn = self.pdf.draw(path, range, cancel).await?;
+
+        let mut content = vec![ContentBlock::text(format!(
+            "Read PDF file [pages {}-{} of {total}]",
+            range.first, range.last
+        ))];
+        let mut base64_bytes = 0;
+        for (page, bytes) in (range.first..).zip(drawn) {
+            let fitted = tokio::task::spawn_blocking(move || fit_image(bytes, "image/jpeg"))
+                .await
+                .map_err(|error| anyhow::anyhow!("Could not read {}: {error}.", path.display()))?
+                .map_err(|_| {
+                    anyhow::anyhow!(
+                        "Page {page} of the PDF {} is too large to send as an image, also after it was made smaller; read the other pages without it.",
+                        path.display()
+                    )
+                })?;
+            base64_bytes += base64_len(fitted.data.len());
+            content.push(ContentBlock::Image {
+                data: base64::engine::general_purpose::STANDARD.encode(&fitted.data),
+                mime_type: fitted.mime_type.to_string(),
+            });
+        }
+        if base64_bytes > pdf::MAX_PAGES_BASE64_BYTES {
+            anyhow::bail!(
+                "Pages {}-{} of the PDF {} are {} as images, more than the {} one read may return; ask for fewer pages.",
+                range.first,
+                range.last,
+                path.display(),
+                format_size(base64_bytes),
+                format_size(pdf::MAX_PAGES_BASE64_BYTES)
+            );
+        }
+        let whole = range.first == 1 && range.last == total;
+        let read = remember(&self.session.files, key, record_of(meta, whole, None));
+        Ok(ToolResult {
+            content,
+            details: json!({
+                "wholeFile": whole,
+                "pdf": {"pages": {"first": range.first, "last": range.last, "total": total}},
+                "fileRead": read,
+            }),
+            ..Default::default()
+        })
     }
 
     fn limits(&self, allow_large: bool) -> Limits {
@@ -330,6 +398,10 @@ impl AgentTool for ReadTool {
                     "maximum": 9_007_199_254_740_991_u64,
                     "description": placeholder::tool_parameter("Read", "limit"),
                 },
+                "pages": {
+                    "type": "string",
+                    "description": placeholder::tool_parameter("Read", "pages"),
+                },
                 "allow_large": {
                     "type": "boolean",
                     "description": placeholder::tool_parameter("Read", "allow_large"),
@@ -342,10 +414,21 @@ impl AgentTool for ReadTool {
 
     fn prepare_arguments(&self, mut args: Value) -> Value {
         if let Some(object) = args.as_object_mut() {
-            arguments::drop_nulls(object, &["offset", "limit", "allow_large"]);
+            arguments::drop_nulls(object, &["offset", "limit", "pages", "allow_large"]);
             arguments::integer(object, "offset");
             arguments::integer(object, "limit");
             arguments::boolean(object, "allow_large");
+            // A page given as a number is that page, and empty `pages` are
+            // none.
+            match object.get("pages") {
+                Some(Value::Number(page)) => {
+                    object.insert("pages".into(), Value::String(page.to_string()));
+                }
+                Some(Value::String(pages)) if pages.trim().is_empty() => {
+                    object.remove("pages");
+                }
+                _ => {}
+            }
         }
         args
     }
@@ -354,6 +437,7 @@ impl AgentTool for ReadTool {
         Some(Arc::new(ReadTool {
             cwd: self.cwd.clone(),
             session: session.clone(),
+            pdf: self.pdf.clone(),
         }))
     }
 
@@ -361,6 +445,7 @@ impl AgentTool for ReadTool {
         Some(Arc::new(ReadTool {
             cwd: cwd.to_path_buf(),
             session: self.session.clone(),
+            pdf: self.pdf.clone(),
         }))
     }
 
@@ -383,6 +468,10 @@ impl AgentTool for ReadTool {
             }
         };
         let limits = self.limits(args["allow_large"].as_bool().unwrap_or(false));
+        let pages = args["pages"]
+            .as_str()
+            .map(str::trim)
+            .filter(|pages| !pages.is_empty());
         let key = file_key(&path).await;
         let _guard = lock_path(&key).await;
 
@@ -430,6 +519,18 @@ impl AgentTool for ReadTool {
                 details: json!({"wholeFile": true, "lines": {"total": 0}, "fileRead": read}),
                 ..Default::default()
             });
+        }
+
+        let is_pdf = pdf::is_pdf(&header[..header_len]);
+        if pages.is_some() && !is_pdf {
+            anyhow::bail!(
+                "pages names the pages of a PDF, and {} is not a PDF; leave pages out, and choose lines with offset and limit.",
+                path.display()
+            );
+        }
+        if is_pdf {
+            drop(file);
+            return self.read_pdf(&path, key, &meta, pages, &cancel).await;
         }
 
         if let Some(mime_type) = detect_image_mime(&header[..header_len]) {
@@ -615,7 +716,6 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.to_string().contains("file_path"), "{error}");
-        assert!(t.parameters()["properties"].get("pages").is_none());
         assert!(t.parameters()["properties"].get("path").is_none());
     }
 
@@ -624,12 +724,23 @@ mod tests {
         let t = tool(Path::new("/"));
         assert_eq!(t.description(), placeholder::tool_description("Read"));
         let parameters = t.parameters();
-        for name in ["file_path", "offset", "limit", "allow_large"] {
+        let names: Vec<&str> = parameters["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            names,
+            ["file_path", "offset", "limit", "pages", "allow_large"]
+        );
+        for name in names {
             assert_eq!(
                 parameters["properties"][name]["description"],
                 placeholder::tool_parameter("Read", name)
             );
         }
+        assert_eq!(parameters["properties"]["pages"]["type"], "string");
         assert_eq!(parameters["required"], json!(["file_path"]));
         assert_eq!(parameters["additionalProperties"], false);
     }
@@ -866,6 +977,204 @@ mod tests {
         assert_eq!(size, (2000, 500));
         assert_eq!(r.details["image"]["resized"], true);
         assert_eq!(r.details["image"]["original"]["width"], 2400);
+    }
+
+    /// The images of a result, as the bytes that are sent.
+    fn images(result: &ToolResult) -> Vec<Vec<u8>> {
+        result
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::Image { data, mime_type } => {
+                    assert_eq!(mime_type, "image/jpeg");
+                    Some(
+                        base64::engine::general_purpose::STANDARD
+                            .decode(data)
+                            .unwrap(),
+                    )
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// What `pages` may be is checked before any program runs, and `pages`
+    /// is for PDFs only.
+    #[tokio::test]
+    async fn pages_must_be_a_page_or_a_range_and_the_file_a_pdf() {
+        let dir = tempfile::tempdir().unwrap();
+        let paper = file(dir.path(), "paper.pdf", pdf::tests::pdf(3));
+        let mut t = tool(dir.path());
+        t.pdf = PdfPrograms {
+            pdfinfo: dir.path().join("no-such-pdfinfo"),
+            pdftoppm: dir.path().join("no-such-pdftoppm"),
+        };
+        for pages in ["0", "5-1", "1,3", "all"] {
+            let error = read(&t, json!({"file_path": paper, "pages": pages}))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(
+                error.contains("such as \"3\" or \"1-5\""),
+                "{pages}: {error}"
+            );
+        }
+        let error = read(&t, json!({"file_path": paper, "pages": "1-21"}))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("at most 20"), "{error}");
+        // A read that passes these checks needs the programs.
+        for args in [
+            json!({"file_path": paper}),
+            json!({"file_path": paper, "pages": "1-2"}),
+            json!({"file_path": paper, "pages": 2}),
+            json!({"file_path": paper, "pages": null}),
+            json!({"file_path": paper, "pages": " "}),
+        ] {
+            let error = read(&t, args).await.unwrap_err().to_string();
+            assert!(error.contains("install poppler"), "{error}");
+        }
+        assert!(record(&t, &paper).await.is_none());
+
+        // Any other file has lines, not pages.
+        let text = file(dir.path(), "notes.txt", "one\ntwo\n");
+        let image = file(
+            dir.path(),
+            "i.png",
+            [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0],
+        );
+        for path in [&text, &image] {
+            let error = read(&t, json!({"file_path": path, "pages": "1"}))
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("is not a PDF"), "{error}");
+        }
+        // Empty or missing `pages` leave such a read as it was.
+        for args in [
+            json!({"file_path": text, "pages": ""}),
+            json!({"file_path": text, "pages": null}),
+        ] {
+            let result = read(&t, args).await.unwrap();
+            assert_eq!(result.output_text(), "     1\tone\n     2\ttwo");
+        }
+    }
+
+    /// With stand-ins for poppler's programs: a short PDF comes whole, a
+    /// long one by the pages asked for, in their order.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_pdf_is_read_as_the_images_of_its_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let widths = |result: &ToolResult| -> Vec<u32> {
+            images(result)
+                .iter()
+                .map(|image| pdf::tests::width(image))
+                .collect()
+        };
+
+        // Twelve pages: more than a read without `pages` returns.
+        let long = tempfile::tempdir().unwrap();
+        let paper = file(dir.path(), "paper.pdf", pdf::tests::pdf(12));
+        let mut t = tool(dir.path());
+        t.pdf = pdf::tests::stand_ins(long.path(), 12);
+        let error = read(&t, json!({"file_path": paper}))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("has 12 pages"), "{error}");
+        assert!(record(&t, &paper).await.is_none());
+
+        let result = read(&t, json!({"file_path": paper, "pages": "2-5"}))
+            .await
+            .unwrap();
+        assert_eq!(result.output_text(), "Read PDF file [pages 2-5 of 12]");
+        assert_eq!(widths(&result), [12, 13, 14, 15]);
+        assert_eq!(result.content.len(), 5);
+        assert_eq!(
+            result.details["pdf"]["pages"],
+            json!({"first": 2, "last": 5, "total": 12})
+        );
+        assert_eq!(result.details["wholeFile"], false);
+        assert!(!record(&t, &paper).await.unwrap().whole);
+
+        // One page, and a range that reaches past the end.
+        let result = read(&t, json!({"file_path": paper, "pages": "7"}))
+            .await
+            .unwrap();
+        assert_eq!(result.output_text(), "Read PDF file [pages 7-7 of 12]");
+        assert_eq!(widths(&result), [17]);
+        let result = read(&t, json!({"file_path": paper, "pages": "11-20"}))
+            .await
+            .unwrap();
+        assert_eq!(result.output_text(), "Read PDF file [pages 11-12 of 12]");
+        assert_eq!(widths(&result), [21, 22]);
+        let error = read(&t, json!({"file_path": paper, "pages": "13-14"}))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("has no page 13"), "{error}");
+
+        // Three pages: read whole without `pages`, whatever the name of
+        // the file is, and offset and limit do not apply.
+        let short = tempfile::tempdir().unwrap();
+        let memo = file(dir.path(), "memo.bin", pdf::tests::pdf(3));
+        t.pdf = pdf::tests::stand_ins(short.path(), 3);
+        let result = read(&t, json!({"file_path": memo, "offset": 5, "limit": 1}))
+            .await
+            .unwrap();
+        assert_eq!(result.output_text(), "Read PDF file [pages 1-3 of 3]");
+        assert_eq!(widths(&result), [11, 12, 13]);
+        assert_eq!(result.details["wholeFile"], true);
+        assert!(record(&t, &memo).await.unwrap().whole);
+        // A bound copy reads with the same programs.
+        let bound = t.for_session(&ToolSession::new()).unwrap();
+        let result = bound
+            .execute(
+                "1",
+                json!({"file_path": memo, "pages": "3"}),
+                CancellationToken::new(),
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(widths(&result), [13]);
+    }
+
+    /// With poppler itself, where it is installed.
+    #[tokio::test]
+    async fn a_pdf_is_read_with_poppler() {
+        if !pdf::tests::poppler_is_installed() {
+            eprintln!("poppler is not installed; reading a PDF is checked by stand-ins only");
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let paper = file(dir.path(), "paper.pdf", pdf::tests::pdf(11));
+        let t = tool(dir.path());
+        let error = read(&t, json!({"file_path": paper}))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("has 11 pages"), "{error}");
+        let result = read(&t, json!({"file_path": paper, "pages": "10-11"}))
+            .await
+            .unwrap();
+        assert_eq!(result.output_text(), "Read PDF file [pages 10-11 of 11]");
+        let sizes: Vec<(u32, u32)> = images(&result)
+            .iter()
+            .map(|image| {
+                image::ImageReader::new(std::io::Cursor::new(image))
+                    .with_guessed_format()
+                    .unwrap()
+                    .into_dimensions()
+                    .unwrap()
+            })
+            .collect();
+        assert_eq!(sizes.len(), 2);
+        // 200 points wide at 100 dots per inch, and page 11 is the higher.
+        assert!((277..=279).contains(&sizes[0].0), "{sizes:?}");
+        assert!(sizes[0].1 < sizes[1].1, "{sizes:?}");
     }
 
     #[tokio::test]

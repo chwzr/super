@@ -811,6 +811,7 @@ This is an automated event of a monitor you started, NOT a message from the user
         "Read.param.offset",
         r#"The line number to start reading from. Only provide if the file is too large to read at once"#,
     ),
+    ("Read.param.pages", r#"SUPER_PROMPT_TODO(Read.param.pages)"#),
     (
         "ScheduleWakeup.description",
         r#"Schedule when to resume work in /loop dynamic mode — the user invoked /loop without an interval, asking you to self-pace iterations of a specific task.

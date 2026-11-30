@@ -1219,7 +1219,12 @@ absolute `file_path`; a relative path is refused.
   both limits to 70% of the free room in the context. Images (PNG, JPEG, GIF,
   WebP) are sent as images; one larger than 2,000 pixels on a side or 5 MB in
   base64 is scaled down and, if it is still too heavy, saved again as JPEG.
-  Every other file, notebooks and PDFs among them, is read as text.
+  A PDF is read by its pages, each sent as an image: `pages` takes one page
+  (`"3"`) or a range (`"1-5"`), at most 20 pages a read, and a PDF of more
+  than 10 pages is not read without it. This needs `pdfinfo` and `pdftoppm`
+  of [poppler](https://poppler.freedesktop.org) on the `PATH`; without them
+  the read fails and says what to install. Every other file, notebooks
+  among them, is read as text.
 - `Edit` replaces `old_string` with `new_string`, one replacement per call;
   `replace_all` replaces every occurrence. It keeps a file's byte-order mark
   and Windows line endings. When `old_string` is not in the file as given,

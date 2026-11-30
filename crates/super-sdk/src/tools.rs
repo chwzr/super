@@ -33,8 +33,8 @@ pub fn build_tools(
     for name in names {
         let tool: Option<DynTool> = match name.as_str() {
             "Read" => Some(Arc::new(super_agent::tools::read::ReadTool {
-                cwd: cwd.to_path_buf(),
                 session: session.clone(),
+                ..super_agent::tools::read::ReadTool::new(cwd.to_path_buf())
             })),
             "Bash" => {
                 let mut bash = super_agent::tools::bash::BashTool::new(cwd.to_path_buf());

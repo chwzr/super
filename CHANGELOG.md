@@ -51,6 +51,12 @@
   saved again as JPEG.
 - `Read` takes `allow_large`, which lets one read fill up to 70% of the free
   room in the context.
+- `Read` reads a PDF by its pages and sends each as an image. `pages` takes
+  one page (`"3"`) or a range (`"1-5"`), at most 20 pages a read; a PDF of
+  up to 10 pages is read whole without it, and a longer one needs it. The
+  pages are drawn with `pdfinfo` and `pdftoppm` of poppler, which must be
+  installed. Rust SDK: `super_agent::tools::pdf` and `ReadTool::pdf`, the
+  programs a `Read` tool runs.
 - Rust SDK: `AgentSession::file_state` returns the session's record of
   reads, and `AgentTool::for_session` binds a tool to a session's
   `ToolSession`.

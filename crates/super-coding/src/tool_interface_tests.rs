@@ -1,8 +1,7 @@
 //! The schemas of the tools a main session offers in the advanced mode,
 //! compared with their interface (`tool_interfaces.json`: names, types,
-//! allowed values, defaults and required fields, without descriptions and
-//! without Read's `pages`, which super does not build). Every description in
-//! a schema is the placeholder of its slot.
+//! allowed values, defaults and required fields, without descriptions).
+//! Every description in a schema is the placeholder of its slot.
 
 use crate::agent_tools_tests::{core_tools, settings};
 use crate::background_tests::model;
