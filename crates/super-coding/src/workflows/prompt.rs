@@ -1,4 +1,7 @@
-//! The guide the model works from when it writes a workflow script.
+//! The texts of dynamic workflows that the session puts together from
+//! prompt slots: the guide the model works from when it writes a script, the
+//! description of the `Workflow` tool with its paragraph on the size, and
+//! the notices of a size that changed.
 //!
 //! The guide is the content of the built-in skill `workflow-authoring`,
 //! which the model loads with the `Skill` tool when it needs it, because it
@@ -88,6 +91,72 @@ pub fn authoring_prompt(size: WorkflowSize, max_agents: u32, max_fanout: usize) 
     );
     // A guide that leaves a value out is sent without it.
     fill(&prompt_todo("Skill.workflow-authoring.text"), &[], &values)
+}
+
+/// The first sentence of the paragraph on the size in `Workflow.description`,
+/// as the prompt team wrote it: the form for a session whose size nobody
+/// chose. A search key that finds the paragraph, never sent by itself.
+const SIZE_OPENING: &str = "This session has the default workflow size guideline: medium — keep workflows under 10 agents.";
+
+/// The last sentence of that paragraph, on where the user changes the size,
+/// with the space before it. A search key too.
+const SIZE_CHANGE_HINT: &str =
+    " The user can raise or remove it with \"Dynamic workflow size\" in /settings.";
+
+/// The description of the `Workflow` tool for a session that started with
+/// the size `chosen`: the text of `Workflow.description`, whose paragraph on
+/// the size is
+///
+/// - as the team wrote it while nobody chose a size (`None`): the default,
+///   with the sentence on where to change it;
+/// - for a size the user chose, opened by the text of
+///   `Workflow.size.configured` (with the size's name for `{size}` and its
+///   number of agents for `{agents}`) in place of the first sentence, and
+///   without the last sentence on where to change it;
+/// - left out for `unrestricted`.
+///
+/// The paragraph is found by the words it has today ([`SIZE_OPENING`],
+/// [`SIZE_CHANGE_HINT`]); a text that does not hold them is sent as it is.
+pub(crate) fn tool_description(chosen: Option<WorkflowSize>) -> String {
+    let text = prompt_todo("Workflow.description");
+    let Some(size) = chosen else {
+        return text;
+    };
+    let Some(start) = text.find(SIZE_OPENING) else {
+        return text;
+    };
+    let Some(agents) = size.target_agents() else {
+        // The paragraph goes, with the empty line before it.
+        let end = text[start..]
+            .find("\n\n")
+            .map_or(text.len(), |length| start + length);
+        return format!("{}{}", text[..start].trim_end_matches('\n'), &text[end..]);
+    };
+    let opening = fill(
+        &prompt_todo("Workflow.size.configured"),
+        &[("size", size.as_str()), ("agents", &agents.to_string())],
+        &[],
+    );
+    format!(
+        "{}{opening}{}",
+        &text[..start],
+        text[start + SIZE_OPENING.len()..].replacen(SIZE_CHANGE_HINT, "", 1)
+    )
+}
+
+/// What the model is told when the size changed while the session ran, to
+/// `size`: the text of `Workflow.notice.size_changed` with the size's name
+/// for `{size}` and its number of agents for `{agents}`, or of
+/// `Workflow.notice.size_unrestricted` for a size without a number.
+pub(crate) fn size_notice(size: WorkflowSize) -> String {
+    match size.target_agents() {
+        Some(agents) => fill(
+            &prompt_todo("Workflow.notice.size_changed"),
+            &[("size", size.as_str()), ("agents", &agents.to_string())],
+            &[],
+        ),
+        None => prompt_todo("Workflow.notice.size_unrestricted"),
+    }
 }
 
 #[cfg(test)]
@@ -272,6 +341,87 @@ mod tests {
         // What is around the values is the slot's text, unchanged.
         let before = text.split("{size_advice}").next().unwrap();
         assert!(unrestricted.starts_with(before));
+    }
+
+    /// The paragraph on the size is cut by the words the prompt team wrote.
+    /// This test holds the cut to those words on purpose: when the team
+    /// rewords the paragraph, it fails, and `SIZE_OPENING` and
+    /// `SIZE_CHANGE_HINT` follow the new wording.
+    #[test]
+    fn the_size_paragraph_of_the_description_is_where_the_code_looks_for_it() {
+        let text = prompt_todo("Workflow.description");
+        assert_eq!(text.matches(SIZE_OPENING).count(), 1);
+        assert_eq!(text.matches(SIZE_CHANGE_HINT).count(), 1);
+        // The paragraph is the last one, and the hint ends it.
+        let paragraph = &text[text.find(SIZE_OPENING).unwrap()..];
+        assert!(!paragraph.contains("\n\n"));
+        assert!(paragraph.ends_with(SIZE_CHANGE_HINT));
+        // It names the default size and that size's number.
+        let default = WorkflowSize::default();
+        assert!(SIZE_OPENING.contains(&format!(
+            "{} — keep workflows under {} agents",
+            default.as_str(),
+            default.target_agents().unwrap()
+        )));
+    }
+
+    #[test]
+    fn the_description_tells_of_the_size_the_session_started_with() {
+        let text = prompt_todo("Workflow.description");
+        let start = text.find(SIZE_OPENING).unwrap();
+        let before = &text[..start];
+        let kept = text[start + SIZE_OPENING.len()..].replace(SIZE_CHANGE_HINT, "");
+        assert!(!kept.trim().is_empty(), "a sentence stays between the two");
+
+        // Nobody chose a size: the team's text as it is.
+        assert_eq!(tool_description(None), text);
+
+        // A chosen size: its own opening, and nothing on where to change it.
+        for (size, agents) in [
+            (WorkflowSize::Small, "5"),
+            (WorkflowSize::Medium, "10"),
+            (WorkflowSize::Large, "50"),
+        ] {
+            let opening = fill(
+                &prompt_todo("Workflow.size.configured"),
+                &[("size", size.as_str()), ("agents", agents)],
+                &[],
+            );
+            assert!(opening.contains(size.as_str()) && opening.contains(agents));
+            let description = tool_description(Some(size));
+            assert_eq!(description, format!("{before}{opening}{kept}"), "{size:?}");
+            assert!(!description.contains(SIZE_OPENING));
+            assert!(!description.contains(SIZE_CHANGE_HINT.trim()));
+        }
+
+        // Unrestricted: no paragraph, and the text ends with the one before.
+        let unrestricted = tool_description(Some(WorkflowSize::Unrestricted));
+        assert_eq!(unrestricted, before.trim_end());
+        assert!(!unrestricted.contains("Dynamic workflow size"));
+    }
+
+    #[test]
+    fn the_notice_of_a_changed_size_names_the_size_and_its_number() {
+        for (size, agents) in [
+            (WorkflowSize::Small, "5"),
+            (WorkflowSize::Medium, "10"),
+            (WorkflowSize::Large, "50"),
+        ] {
+            let notice = size_notice(size);
+            assert_eq!(
+                notice,
+                fill(
+                    &prompt_todo("Workflow.notice.size_changed"),
+                    &[("size", size.as_str()), ("agents", agents)],
+                    &[],
+                )
+            );
+            assert!(notice.contains(size.as_str()) && notice.contains(agents));
+        }
+        assert_eq!(
+            size_notice(WorkflowSize::Unrestricted),
+            prompt_todo("Workflow.notice.size_unrestricted")
+        );
     }
 
     /// `name` selects a saved workflow, and a name no saved workflow has is

@@ -749,7 +749,10 @@ impl AgentSession {
             // A session loaded again knows the agents it had.
             agents.restore();
             assert!(session.agents.set(agents).is_ok());
-            let workflows = WorkflowRuntime::new(Arc::downgrade(&session));
+            let workflows = WorkflowRuntime::new(
+                Arc::downgrade(&session),
+                &session.settings.lock().unwrap().workflows,
+            );
             assert!(session.workflows.set(workflows).is_ok());
             let iterative = IterativeRuntime::new(Arc::downgrade(&session));
             assert!(session.iterative.set(iterative).is_ok());
@@ -2557,17 +2560,45 @@ impl AgentSession {
         false
     }
 
+    /// The system message that tells the model the workflow size in effect,
+    /// when the conversation does not say it: the last such message it
+    /// holds names another size, or it holds none and the size is no longer
+    /// the one the session started with, which the description of the
+    /// `Workflow` tool names. So a size the user changes while the session
+    /// runs is told once, and again after a compaction or a move to another
+    /// conversation took the message away.
+    fn due_workflow_size_notice(&self) -> Option<AgentMessage> {
+        let runtime = self.workflows.get()?;
+        let size = self.settings.lock().unwrap().workflows.effective_size();
+        let text = crate::workflows::size_notice(size);
+        let manager = self.manager.lock().unwrap();
+        let held = manager
+            .context_messages()
+            .into_iter()
+            .rev()
+            .find_map(|message| {
+                crate::system_messages::text_of(message, crate::system_messages::WORKFLOW_SIZE)
+            });
+        let due = match held {
+            Some(held) => held != text,
+            None => size != runtime.size_at_start(),
+        };
+        due.then(|| crate::system_messages::workflow_size(text))
+    }
+
     /// What enters the conversation when `entries` are delivered: each
     /// entry, a submitted message as [`AgentSession::as_submitted`] makes
     /// it, and after them what the session has to say with them in system
     /// messages ([`crate::system_messages`]): the lists when the
-    /// conversation does not hold them as they are now, and the
-    /// confirmation when one of the messages asked for a workflow turn.
-    /// System messages come last, so that the model's answer follows them.
+    /// conversation does not hold them as they are now, with a message of
+    /// the user the workflow size when it changed, and the confirmation
+    /// when one of the messages asked for a workflow turn. System messages
+    /// come last, so that the model's answer follows them.
     fn delivered(&self, entries: Vec<QueuedPrompt>) -> Vec<AgentMessage> {
         if entries.is_empty() {
             return Vec::new();
         }
+        let from_user = entries.iter().any(|entry| !entry.starts_turn);
         let asks_for_workflow = entries
             .iter()
             .any(|entry| !entry.starts_turn && entry.mode == PromptMode::Workflow);
@@ -2582,15 +2613,17 @@ impl AgentSession {
             })
             .collect();
         messages.extend(self.due_session_lists());
-        if asks_for_workflow
-            && self.workflows_enabled()
+        let workflow_offered = self.workflows_enabled()
             && self
                 .tools
                 .lock()
                 .unwrap()
                 .iter()
-                .any(|tool| tool.name() == "Workflow")
-        {
+                .any(|tool| tool.name() == "Workflow");
+        if from_user && workflow_offered {
+            messages.extend(self.due_workflow_size_notice());
+        }
+        if asks_for_workflow && workflow_offered {
             messages.push(crate::system_messages::workflow_opt_in());
         }
         messages
@@ -4955,6 +4988,161 @@ mod ephemeral_tests {
         assert_eq!(kinds(&delivered), ["user", "system:session_lists"]);
         // Nothing to deliver, nothing to say.
         assert!(session.delivered(Vec::new()).is_empty());
+    }
+
+    /// The description of `Workflow` a session's requests carry.
+    fn workflow_description(session: &AgentSession) -> String {
+        session
+            .build_context()
+            .tools
+            .iter()
+            .find(|tool| tool.name() == "Workflow")
+            .expect("the Workflow tool")
+            .description()
+    }
+
+    /// The paragraph on the size is built from the size the session started
+    /// with: the default with where to change it, a chosen size with its own
+    /// opening, and nothing for unrestricted.
+    #[test]
+    fn the_workflow_tools_description_tells_of_the_size_the_session_started_with() {
+        use crate::settings::WorkflowSize;
+        let text = super_agent::placeholder::prompt_todo("Workflow.description");
+        let started_with = |size: Option<WorkflowSize>| {
+            let mut settings = Settings::default();
+            settings.subagents.enabled = true;
+            settings.workflows.size = size;
+            workflow_description(&settings_test_session(settings, true))
+        };
+        // Nobody chose a size: the text as the prompt team wrote it.
+        assert_eq!(started_with(None), text);
+
+        let opening = super_agent::placeholder::prompt_todo("Workflow.size.configured");
+        let opening = opening.split("{size}").next().unwrap();
+        for size in [
+            WorkflowSize::Small,
+            WorkflowSize::Medium,
+            WorkflowSize::Large,
+        ] {
+            let chosen = started_with(Some(size));
+            assert_ne!(chosen, text, "{size:?}");
+            assert!(chosen.contains(opening), "{size:?}");
+            assert!(chosen.contains(size.as_str()), "{size:?}");
+            assert!(
+                chosen.contains(&size.target_agents().unwrap().to_string()),
+                "{size:?}"
+            );
+            assert!(!chosen.contains("in /settings"), "{size:?}");
+        }
+
+        let unrestricted = started_with(Some(WorkflowSize::Unrestricted));
+        assert!(text.starts_with(&unrestricted));
+        assert!(unrestricted.len() < text.len());
+        assert!(!unrestricted.contains("workflow size guideline"));
+    }
+
+    /// A size that changes while the session runs leaves the tool's text as
+    /// it is and is told in a system message with the user's next message.
+    #[test]
+    fn a_changed_workflow_size_is_told_with_the_users_next_message() {
+        use crate::settings::WorkflowSize;
+        let notice = |size: WorkflowSize| crate::workflows::size_notice(size);
+        let mut settings = Settings::default();
+        settings.subagents.enabled = true;
+        let session = settings_test_session(settings, true);
+        let description = workflow_description(&session);
+        let deliver = |entry: QueuedPrompt| {
+            let delivered = session.delivered(vec![entry]);
+            let mut manager = session.manager.lock().unwrap();
+            for message in &delivered {
+                manager.append_message(message.clone()).unwrap();
+            }
+            (
+                kinds(&delivered),
+                system_text(&delivered, crate::system_messages::WORKFLOW_SIZE),
+            )
+        };
+        let user = |text: &str| submitted(text, PromptMode::Ordinary);
+        let choose = |size: WorkflowSize| {
+            let mut settings = session.settings();
+            settings.workflows.size = Some(size);
+            session.update_settings(settings);
+        };
+        let lists = "system:session_lists".to_string();
+        let size = "system:workflow_size".to_string();
+
+        // The size is the one the session started with: nothing to tell.
+        assert_eq!(deliver(user("first")).0, ["user".to_string(), lists]);
+        // Choosing the size that is in effect anyway changes nothing.
+        choose(WorkflowSize::Medium);
+        assert_eq!(deliver(user("second")).0, ["user"]);
+
+        // Another size: the tool's text stays, and the notice names it.
+        choose(WorkflowSize::Large);
+        assert_eq!(workflow_description(&session), description);
+        // A notice the session queued itself is not the user's turn.
+        let queued = deliver(QueuedPrompt {
+            message: AgentMessage::user("/a notice"),
+            mode: PromptMode::Ordinary,
+            starts_turn: true,
+        });
+        assert_eq!(queued.0, ["user"]);
+        let told = deliver(user("third"));
+        assert_eq!(told.0, ["user".to_string(), size.clone()]);
+        assert_eq!(told.1, Some(notice(WorkflowSize::Large)));
+        // Told once.
+        assert_eq!(deliver(user("fourth")).0, ["user"]);
+
+        // No size at all has its own notice.
+        choose(WorkflowSize::Unrestricted);
+        let told = deliver(user("fifth"));
+        assert_eq!(
+            told.1,
+            Some(super_agent::placeholder::prompt_todo(
+                "Workflow.notice.size_unrestricted"
+            ))
+        );
+
+        // Back at the size the description names, the model has to hear of
+        // it: the conversation's last word on the size is another.
+        choose(WorkflowSize::Medium);
+        assert_eq!(deliver(user("sixth")).1, Some(notice(WorkflowSize::Medium)));
+        assert_eq!(workflow_description(&session), description);
+
+        // With a workflow turn, the notice comes before the confirmation.
+        choose(WorkflowSize::Small);
+        let asked = deliver(submitted("run a workflow", PromptMode::Workflow));
+        assert_eq!(
+            asked.0,
+            [
+                "user".to_string(),
+                size.clone(),
+                "system:workflow_opt_in".to_string()
+            ]
+        );
+
+        // A compaction that took the notice out of the context: the size is
+        // not the one the description names, so it is told again.
+        session
+            .manager
+            .lock()
+            .unwrap()
+            .append_compaction("summary".into(), 10, Vec::new(), None, None)
+            .unwrap();
+        let again = deliver(user("seventh"));
+        assert!(again.0.contains(&size));
+        assert_eq!(again.1, Some(notice(WorkflowSize::Small)));
+
+        // While the tool is not offered there is nobody to tell.
+        choose(WorkflowSize::Large);
+        let mut off = session.settings();
+        off.workflows.enabled = false;
+        session.update_settings(off);
+        assert!(!deliver(user("eighth")).0.contains(&size));
+        let mut on = session.settings();
+        on.workflows.enabled = true;
+        session.update_settings(on);
+        assert_eq!(deliver(user("ninth")).1, Some(notice(WorkflowSize::Large)));
     }
 
     #[test]

@@ -10,7 +10,10 @@
 //!   skills the `Skill` tool loads, with the first message of a
 //!   conversation and again when a list changed or left the context;
 //! - [`WORKFLOW_OPT_IN`]: the confirmation that the user asked for this turn
-//!   to run as a dynamic workflow, with that turn's message.
+//!   to run as a dynamic workflow, with that turn's message;
+//! - [`WORKFLOW_SIZE`]: the size workflows are advised to have, when it is
+//!   no longer the one the description of the `Workflow` tool names, with
+//!   the user's next message.
 //!
 //! A provider that takes a system-role message inside a conversation gets
 //! these in that role; every other provider gets their text in the user
@@ -31,6 +34,9 @@ pub const SESSION_LISTS: &str = "session_lists";
 /// `kind` of the system message that confirms a workflow turn.
 pub const WORKFLOW_OPT_IN: &str = "workflow_opt_in";
 
+/// `kind` of the system message that tells of a changed workflow size.
+pub const WORKFLOW_SIZE: &str = "workflow_size";
+
 /// The system message with the lists `text` holds.
 pub fn session_lists(text: impl Into<String>) -> AgentMessage {
     AgentMessage::system(SESSION_LISTS, text)
@@ -43,6 +49,13 @@ pub fn workflow_opt_in() -> AgentMessage {
         WORKFLOW_OPT_IN,
         super_agent::placeholder::prompt_todo("Workflow.opt_in"),
     )
+}
+
+/// The system message that tells the model the size workflows are advised
+/// to have now: `text` is the notice for that size
+/// (`Workflow.notice.size_changed` or `Workflow.notice.size_unrestricted`).
+pub fn workflow_size(text: impl Into<String>) -> AgentMessage {
+    AgentMessage::system(WORKFLOW_SIZE, text)
 }
 
 /// The text of `message` when it is a system message of the kind `kind`.

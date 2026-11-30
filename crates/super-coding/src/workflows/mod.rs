@@ -25,6 +25,7 @@ mod runner;
 mod store;
 mod tool;
 
+pub(crate) use prompt::size_notice;
 pub use prompt::{authoring_prompt, workflow_trigger};
 pub use store::{SaveLocation, SavedWorkflow, discover, save};
 
@@ -36,6 +37,7 @@ pub use super_workflow::{
 };
 
 use crate::session_runner::{AgentSession, WorkflowTurnStatus};
+use crate::settings::{WorkflowSettings, WorkflowSize};
 use anyhow::Context as _;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -177,6 +179,11 @@ pub type WorkflowApprover = Arc<
 /// The workflow runs belonging to one session.
 pub struct WorkflowRuntime {
     parent: Weak<AgentSession>,
+    /// The `workflows.size` the session started with: the size the user
+    /// chose, or `None` while nobody chose one. The description of the
+    /// `Workflow` tool is built from it and stays as it is while the
+    /// session runs; a size that changes later is told in a notice.
+    size_at_start: Option<WorkflowSize>,
     runs: Mutex<Vec<Arc<RunRecord>>>,
     /// The ids of the runs [`forget_runs`](Self::forget_runs) forgot: this
     /// process still stores their ends, so none of them was cut off by the
@@ -189,9 +196,14 @@ pub struct WorkflowRuntime {
 }
 
 impl WorkflowRuntime {
-    pub(crate) fn new(parent: Weak<AgentSession>) -> Arc<WorkflowRuntime> {
+    /// The runtime of a session that starts with the settings `settings`.
+    pub(crate) fn new(
+        parent: Weak<AgentSession>,
+        settings: &WorkflowSettings,
+    ) -> Arc<WorkflowRuntime> {
         Arc::new(WorkflowRuntime {
             parent,
+            size_at_start: settings.size,
             runs: Mutex::new(Vec::new()),
             forgotten: Mutex::new(Vec::new()),
             next_id: AtomicU64::new(1),
@@ -207,6 +219,18 @@ impl WorkflowRuntime {
     /// The tool the model calls to run a workflow.
     pub(crate) fn tool(self: &Arc<Self>) -> DynTool {
         Arc::new(tool::WorkflowTool::new(self.clone()))
+    }
+
+    /// The description of the `Workflow` tool: that of the size the session
+    /// started with, the same on every request.
+    pub(crate) fn tool_description(&self) -> String {
+        prompt::tool_description(self.size_at_start)
+    }
+
+    /// The size in effect when the session started, which the description
+    /// of the `Workflow` tool tells the model of.
+    pub(crate) fn size_at_start(&self) -> WorkflowSize {
+        self.size_at_start.unwrap_or_default()
     }
 
     pub(crate) fn parent(&self) -> Option<Arc<AgentSession>> {

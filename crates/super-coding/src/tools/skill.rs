@@ -52,7 +52,7 @@ fn built_in_content(session: &AgentSession, name: &str) -> Option<String> {
     match name {
         WORKFLOW_AUTHORING => {
             let limits = session.workflows()?.limits();
-            let size = session.settings().workflows.size;
+            let size = session.settings().workflows.effective_size();
             Some(crate::workflows::authoring_prompt(
                 size,
                 limits.max_agents,

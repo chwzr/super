@@ -143,9 +143,20 @@ impl WorkflowSize {
     pub fn target_agents(self) -> Option<u32> {
         match self {
             Self::Small => Some(5),
-            Self::Medium => Some(15),
+            Self::Medium => Some(10),
             Self::Large => Some(50),
             Self::Unrestricted => None,
+        }
+    }
+
+    /// The size after this one in the order a settings row goes through
+    /// them: small, medium, large, unrestricted, and small again.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Small => Self::Medium,
+            Self::Medium => Self::Large,
+            Self::Large => Self::Unrestricted,
+            Self::Unrestricted => Self::Small,
         }
     }
 }
@@ -162,7 +173,18 @@ pub struct WorkflowSettings {
     /// Let a typed prompt containing `ultracode`, or asking for a workflow in
     /// plain words, start one.
     pub keyword_trigger: bool,
-    pub size: WorkflowSize,
+    /// The size the user chose, `None` while nobody chose one: the size in
+    /// effect is then the default ([`WorkflowSettings::effective_size`]),
+    /// and the model is told that it is the default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<WorkflowSize>,
+}
+
+impl WorkflowSettings {
+    /// The size in effect: the one the user chose, else medium.
+    pub fn effective_size(&self) -> WorkflowSize {
+        self.size.unwrap_or_default()
+    }
 }
 
 impl Default for WorkflowSettings {
@@ -171,7 +193,7 @@ impl Default for WorkflowSettings {
             enabled: true,
             confirm: true,
             keyword_trigger: true,
-            size: WorkflowSize::default(),
+            size: None,
         }
     }
 }
@@ -808,7 +830,8 @@ mod tests {
         assert!(settings.workflows.enabled);
         assert!(settings.workflows.confirm);
         assert!(settings.workflows.keyword_trigger);
-        assert_eq!(settings.workflows.size, WorkflowSize::Medium);
+        assert_eq!(settings.workflows.size, None);
+        assert_eq!(settings.workflows.effective_size(), WorkflowSize::Medium);
         // Subagents stay off, so workflows are unavailable until the user opts
         // in to child agents.
         assert!(!settings.subagents.enabled);
@@ -853,9 +876,44 @@ mod tests {
     #[test]
     fn the_size_guideline_maps_to_an_agent_count() {
         assert_eq!(WorkflowSize::Small.target_agents(), Some(5));
-        assert_eq!(WorkflowSize::Medium.target_agents(), Some(15));
+        assert_eq!(WorkflowSize::Medium.target_agents(), Some(10));
         assert_eq!(WorkflowSize::Large.target_agents(), Some(50));
         assert_eq!(WorkflowSize::Unrestricted.target_agents(), None);
+    }
+
+    /// A size nobody chose is not a chosen size: it is not written into the
+    /// settings file, so that it stays the default there, and it reads back
+    /// as unset. A chosen size is written and read as it is, medium too.
+    #[test]
+    fn the_workflow_size_is_unset_until_someone_chooses_one() {
+        let unset = Settings::default();
+        let written = serde_json::to_value(&unset).unwrap();
+        assert!(written["workflows"].get("size").is_none(), "{written}");
+        let read: Settings = serde_json::from_value(written).unwrap();
+        assert_eq!(read.workflows.size, None);
+
+        for size in [
+            WorkflowSize::Small,
+            WorkflowSize::Medium,
+            WorkflowSize::Large,
+            WorkflowSize::Unrestricted,
+        ] {
+            let mut chosen = Settings::default();
+            chosen.workflows.size = Some(size);
+            let written = serde_json::to_value(&chosen).unwrap();
+            assert_eq!(written["workflows"]["size"], size.as_str());
+            let read: Settings = serde_json::from_value(written).unwrap();
+            assert_eq!(read.workflows.size, Some(size));
+            assert_eq!(read.workflows.effective_size(), size);
+        }
+        // The settings row goes through all four and starts over.
+        let mut size = WorkflowSize::Small;
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            seen.push(size.as_str());
+            size = size.next();
+        }
+        assert_eq!(seen, ["small", "medium", "large", "unrestricted", "small"]);
     }
 
     #[test]

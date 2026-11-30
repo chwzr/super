@@ -841,7 +841,11 @@ impl App {
         }
         if let Some(run) = session.workflows().and_then(|runtime| runtime.active()) {
             let spin = SPINNER[self.spinner_frame % SPINNER.len()];
-            let warn_over = session.settings().workflows.size.target_agents();
+            let warn_over = session
+                .settings()
+                .workflows
+                .effective_size()
+                .target_agents();
             lines.push(workflow_ui::progress_line(
                 &run.snapshot(),
                 &run.name,
@@ -5720,7 +5724,7 @@ fn settings_picker(
             } else if !settings.workflows.enabled {
                 "off".into()
             } else if settings.mode.is_advanced() {
-                format!("on · {} size", settings.workflows.size.as_str())
+                format!("on · {} size", settings.workflows.effective_size().as_str())
             } else {
                 "on (needs Advanced mode)".into()
             }),

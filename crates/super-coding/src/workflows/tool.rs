@@ -20,7 +20,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use super_agent::placeholder::{prompt_todo, tool_description, tool_parameter};
+use super_agent::placeholder::{prompt_todo, tool_parameter};
 use super_agent::tools::arguments::drop_nulls;
 use super_agent::{AgentTool, ExecutionMode, ToolResult, ToolUpdateSink};
 use super_workflow::{Journal, Script};
@@ -73,8 +73,10 @@ impl AgentTool for WorkflowTool {
         true
     }
 
+    /// The text of `Workflow.description` with its paragraph on the size
+    /// as the session started with it ([`super::prompt::tool_description`]).
     fn description(&self) -> String {
-        tool_description("Workflow")
+        self.0.tool_description()
     }
 
     /// A workflow can start hundreds of agents, and its start asks the user

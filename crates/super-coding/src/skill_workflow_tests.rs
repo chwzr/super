@@ -801,8 +801,11 @@ async fn the_workflow_guide_is_a_built_in_skill_while_workflows_are_on() {
         .await;
     let result = last_tool_result(&fixture.seen.of("main")[1].context);
     assert!(!result.is_error);
-    let guide =
-        crate::workflows::authoring_prompt(fixture.session.settings().workflows.size, 1000, 4096);
+    let guide = crate::workflows::authoring_prompt(
+        fixture.session.settings().workflows.effective_size(),
+        1000,
+        4096,
+    );
     assert_eq!(
         texts(&result),
         [skill_text(

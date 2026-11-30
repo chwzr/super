@@ -1228,6 +1228,14 @@ This session has the default workflow size guideline: medium — keep workflows 
         r#"The run ended with the process that was running it, so it returned no result. Its finished agent calls are saved. To resume with the unedited script, call Workflow with the script's saved path and `resumeFromRunId` set to the task id of this notice: the finished calls are replayed up to the first call that no longer matches or had not finished, and that call and every call after it run again. Tell the user that the run was cut off, and resume it only if its result is still needed."#,
     ),
     (
+        "Workflow.notice.size_changed",
+        r#"SUPER_PROMPT_TODO(Workflow.notice.size_changed)"#,
+    ),
+    (
+        "Workflow.notice.size_unrestricted",
+        r#"SUPER_PROMPT_TODO(Workflow.notice.size_unrestricted)"#,
+    ),
+    (
         "Workflow.notice.stopped",
         r#"The run was stopped before its script finished, so it returned no result. Its finished agent calls are saved. To resume with the unedited script, call Workflow with the script's saved path and `resumeFromRunId` set to the task id of this notice: the finished calls are replayed up to the first call that no longer matches or had not finished, and that call and every call after it run again. Do not resume a run the user stopped unless they ask for it."#,
     ),
@@ -1262,6 +1270,10 @@ This session has the default workflow size guideline: medium — keep workflows 
     (
         "Workflow.param.title",
         r#"Ignored — set the workflow title in the script's `meta` block."#,
+    ),
+    (
+        "Workflow.size.configured",
+        r#"SUPER_PROMPT_TODO(Workflow.size.configured)"#,
     ),
     (
         "Worktree.exit_question",
