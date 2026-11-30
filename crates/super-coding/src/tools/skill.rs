@@ -10,6 +10,13 @@
 //! the built-in ones: `workflow-authoring`, the guide to writing a workflow
 //! script, while the session offers the `Workflow` tool. A built-in skill
 //! hides a skill file of the same name.
+//!
+//! A skill only the user may start (`disable-model-invocation`) is not in
+//! the list and is refused, unless the user's message of the turn holds its
+//! command, `/name`: then the user started it, and the tool loads it. That
+//! is how such a skill starts where the command stands inside a message;
+//! at the start of a message the session has loaded it already
+//! ([`crate::skills::typed_command`]).
 
 use crate::agents::registry::{AgentRequest, Started};
 use crate::agents::tools::{agent_details, finished_result};
@@ -185,7 +192,9 @@ impl AgentTool for SkillTool {
             .into_iter()
             .find(|skill| skill.name == name)
             .ok_or_else(|| unknown_skill(&name, &summaries(&session)))?;
-        if skill.disable_model_invocation {
+        // A skill only the user may start loads when the user's message of
+        // this turn holds its command, which is the user starting it.
+        if skill.disable_model_invocation && !session.user_typed_command(&name) {
             anyhow::bail!(
                 "The skill {name} is one the user starts with /{name}; it cannot be loaded with Skill."
             );

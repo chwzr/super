@@ -181,6 +181,38 @@ pub fn typed_command(
     }))
 }
 
+/// Whether `text` holds the command of the skill `name`: `/name`,
+/// `/skill:name` or `$name` as a word of its own, at the start of the text
+/// or anywhere in it. A path such as `src/name` and a longer word such as
+/// `/name-two` are not the command.
+pub fn holds_command(text: &str, name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    let part_of_a_word =
+        |c: char| c.is_alphanumeric() || matches!(c, '-' | '_' | ':' | '/' | '$' | '\\');
+    [
+        format!("/{name}"),
+        format!("/skill:{name}"),
+        format!("${name}"),
+    ]
+    .iter()
+    .any(|command| {
+        text.match_indices(command.as_str()).any(|(start, _)| {
+            let before = text[..start].chars().next_back();
+            let mut after = text[start + command.len()..].chars();
+            let next = after.next();
+            // A dot ends a sentence, or goes on into a file's name.
+            let goes_on = match next {
+                Some('.') => after.next().is_some_and(|c| c.is_alphanumeric()),
+                Some(c) => part_of_a_word(c),
+                None => false,
+            };
+            !before.is_some_and(|c| part_of_a_word(c) || c == '.') && !goes_on
+        })
+    })
+}
+
 /// Split a Markdown document into (frontmatter, body).
 pub fn split_frontmatter(text: &str) -> (Option<&str>, &str) {
     let Some(rest) = text.strip_prefix("---") else {
@@ -813,6 +845,37 @@ mod tests {
         );
         std::fs::remove_file(&tests).unwrap();
         assert!(typed_command("/tests go", "/tests go", Vec::new(), &skills, true).is_err());
+    }
+
+    #[test]
+    fn a_text_holds_a_skills_command_as_a_word_of_its_own() {
+        for text in [
+            "/deploy",
+            "/deploy now",
+            "please run /deploy now",
+            "run /deploy.",
+            "run (/deploy) today",
+            "first line\n/deploy",
+            "/skill:deploy the app",
+            "use $deploy for this",
+        ] {
+            assert!(holds_command(text, "deploy"), "{text}");
+        }
+        for text in [
+            "deploy",
+            "please deploy it",
+            "/deployment",
+            "/deploy-all",
+            "src/deploy",
+            "./deploy",
+            "/deploy.sh",
+            "https://example.com/deploy",
+            "$deployment",
+            "",
+        ] {
+            assert!(!holds_command(text, "deploy"), "{text}");
+        }
+        assert!(!holds_command("/", ""));
     }
 
     #[test]

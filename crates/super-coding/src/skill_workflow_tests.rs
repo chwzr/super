@@ -638,6 +638,60 @@ async fn an_agents_task_that_starts_like_a_command_is_not_expanded() {
 }
 
 #[tokio::test]
+async fn skill_loads_a_skill_only_the_user_starts_when_the_users_message_holds_its_command() {
+    let fixture = fixture(vec![(
+        "please run /mine on the logs",
+        vec![
+            Some(tool_call(
+                "s1",
+                "Skill",
+                json!({"skill": "mine", "args": "the logs"}),
+            )),
+            Some(text("ran it")),
+            // The next turn's message does not hold the command.
+            Some(tool_call("s2", "Skill", json!({"skill": "mine"}))),
+            Some(text("refused")),
+        ],
+    )])
+    .with_skill("mine", MINE);
+    let session = fixture.session.clone();
+    // The command stands inside the message, so the session expanded
+    // nothing and the model loads the skill.
+    session
+        .prompt(vec![AgentMessage::user("please run /mine on the logs")])
+        .await;
+    let requests = fixture.seen.of("please run /mine on the logs");
+    let loaded = last_tool_result(&requests[1].context);
+    assert!(!loaded.is_error, "{:?}", texts(&loaded));
+    assert_eq!(
+        texts(&loaded),
+        [skill_text(
+            "Skill.loaded",
+            "mine",
+            Some(&fixture.skill_file("mine")),
+            "Only for me: $ARGUMENTS\n",
+            Some("the logs"),
+        )]
+    );
+    assert_eq!(
+        stored_user_messages(&session),
+        [("please run /mine on the logs".to_string(), false)]
+    );
+
+    // A later turn that does not name it is refused it, as before.
+    session
+        .prompt(vec![AgentMessage::user("and once more")])
+        .await;
+    let requests = fixture.seen.of("please run /mine on the logs");
+    let refused = last_tool_result(&requests[3].context);
+    assert!(refused.is_error);
+    assert_eq!(
+        texts(&refused),
+        ["The skill mine is one the user starts with /mine; it cannot be loaded with Skill."]
+    );
+}
+
+#[tokio::test]
 async fn the_advanced_mode_lists_skills_for_the_tool_and_the_basic_mode_does_not_offer_it() {
     let fixture = fixture(vec![("main", vec![Some(text("one")), Some(text("two"))])])
         .with_skill("review", REVIEW)

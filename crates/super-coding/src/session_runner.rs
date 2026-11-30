@@ -2496,6 +2496,34 @@ impl AgentSession {
         }
     }
 
+    /// Whether the user's message of the turn in flight holds the command
+    /// of the skill `name` (`/name`, `/skill:name` or `$name`): what the
+    /// user typed in the messages since the last answer that ended a turn.
+    /// Never in an agent's session, whose messages come from the agent
+    /// that started it.
+    pub(crate) fn user_typed_command(&self, name: &str) -> bool {
+        if self.child {
+            return false;
+        }
+        let manager = self.manager.lock().unwrap();
+        for message in manager.context_messages().into_iter().rev() {
+            match message {
+                AgentMessage::User(user)
+                    if crate::skills::holds_command(&crate::user_text::shown_text(user), name) =>
+                {
+                    return true;
+                }
+                AgentMessage::Assistant(assistant)
+                    if assistant.stop_reason != StopReason::ToolUse =>
+                {
+                    return false;
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// What enters the conversation when `entries` are delivered: each
     /// entry, a submitted message as [`AgentSession::as_submitted`] makes
     /// it, and after them what the session has to say with them in system
