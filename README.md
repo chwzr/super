@@ -417,20 +417,25 @@ reach only the agents the main agent started itself.
 
 A skill is a Markdown file with instructions for one kind of task. SUPER
 finds skills in `~/.super/agent/skills/`, in `~/.agents/skills/`, and, in a
-trusted project, in `.super/skills/` and `.agents/skills/`. In the
-full-screen terminal, also attached to the daemon, you call one with `/name`
-at the start of a prompt or `$name` anywhere in it; its text goes into that
-prompt. `super -p`, `--mode rpc`, ACP, the SDK and the line front end of
-`super attach` send a prompt as it is typed, so there a skill reaches the
-agent through `Skill` or the list in the system prompt only.
+trusted project, in `.super/skills/` and `.agents/skills/`. You call one
+with `/name` at the start of a prompt, with `/skill:name` there, or with
+`$name` anywhere in it, and you can name several. The session then writes
+each named skill into the conversation with the rest of the prompt as its
+arguments, so the agent has it without loading it. That works the same in
+the full-screen terminal, with `super -p`, `--mode json`, `--mode rpc`, ACP,
+the SDK, `super attach` and the apps; everywhere the transcript shows the
+prompt as you typed it. In the full-screen terminal a `/name` that is also a
+command or a prompt template is that command; use `/skill:name` or `$name`
+for the skill.
 
 - In the basic mode the system prompt lists each skill with its file, and the
   agent reads the file with `Read`, as before.
 - In the advanced mode the agent has the `Skill` tool, alongside `Read` or
   `Bash`. The skills are listed without their files, and `Skill` loads one by
   its name; `args` fills in `$ARGUMENTS` in the skill's text. A skill whose
-  frontmatter has `disable-model-invocation: true` is yours to call only,
-  from the full-screen terminal.
+  frontmatter has `disable-model-invocation: true` is yours to call only: it
+  is not in the list, and `Skill` loads it only in a turn whose prompt holds
+  its `/name`.
 - A skill with `context: fork` in its frontmatter runs in an agent of its own
   instead, named after the skill; `agent` chooses the agent type
   (`general-purpose` by default), and `model` and `effort` work as for
@@ -1163,7 +1168,9 @@ your user settings.
 
 - `advanced`, the default, offers every tool. The `Subagents` and `Dynamic
   workflows` switches decide whether the agent tools and the workflow tool are
-  among them. Skills are loaded with the `Skill` tool.
+  among them. Skills are loaded with the `Skill` tool. The lists of skills
+  and agent types reach the model in a system message after your first
+  prompt, not in the system prompt, which stays the same from turn to turn.
 - `basic` offers only the core tools `Read`, `Write`, `Edit`, and `Bash`, and
   whichever of `grep`, `find`, `ls`, `mcp`, and `webmcp` you configured, with
   the simple system prompt, which lists the skills with their files.

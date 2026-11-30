@@ -88,11 +88,11 @@ An image is `{"type":"image","data":"<base64>","mimeType":"image/png"}`.
 ### State and sessions
 
 - `get_state`: model, thinking level, streaming state, session id/file/name, message count, tool names, queue modes, retry and compaction state, `mode` (`basic` or `advanced`) with the `subagents` and `workflows` switches, the session's folder (`cwd`) and, while it works in one, its `worktree` (`path`, `branch`, `created`: whether `EnterWorktree` made it, `original`: the folder it goes back to), else `null`.
-- `get_messages`: active conversation after branching/compaction.
+- `get_messages`: active conversation after branching/compaction. A user message whose `content` is what the session made of the input (a typed skill command, see [Messages of the session](#messages-of-the-session)) has `typed`, what the user typed: show that. A message with `role: "system"` is the session's own.
 - `get_entries`, optionally `since`: append-only entries after a durable entry-id cursor and current `leafId`.
 - `get_tree`: recursive `{entry, children, label}` nodes and `leafId`.
 - `get_last_assistant_text`: nullable `data.text`.
-- `get_session_stats`: message/tool counts, cost, context use, and `tokens` with `input`, `output`, `cacheRead`, `cacheWrite`, `cacheReadAvailable`, and `total`.
+- `get_session_stats`: message/tool counts (`totalMessages` and the message count of `get_state` leave out the session's own `system` messages), cost, context use, and `tokens` with `input`, `output`, `cacheRead`, `cacheWrite`, `cacheReadAvailable`, and `total`.
 - `set_session_name` with `name`, and `auto: true` for a title a client generated from the first prompt rather than a name someone typed (front ends take it as the title without showing a rename).
 - `new_session`: replace active history with an empty in-memory session.
 - `switch_session` with `sessionPath`.
@@ -108,7 +108,7 @@ An image is `{"type":"image","data":"<base64>","mimeType":"image/png"}`.
   came due is pending there again, so it comes at once when that
   conversation is loaded. The other conversation gets none of it.
 - `fork` with `entryId`: move to the selected point and return editable user text.
-- `get_fork_messages`: user entries available for branching.
+- `get_fork_messages`: user entries available for branching, each with its `text` as the user typed it.
 - `export_html`, optional `outputPath`: writes an HTML transcript and returns its path.
 
 ### Models and thinking
@@ -246,6 +246,31 @@ started itself when the session is mirrored for remote control.
 `text_delta`, `text_end`, `thinking_start`, `thinking_delta`, `thinking_end`,
 `toolcall_start`, `toolcall_delta`, `toolcall_end`, `done`, and `error`. Assemble
 live output by `contentIndex`. `message_end.message` is authoritative.
+
+### Messages of the session
+
+Two kinds of messages in the history are not what a user typed and not the
+model's.
+
+A message with `role: "system"` is what the session itself tells the model
+inside the conversation: `{"role":"system","kind":"…","content":"…",
+"timestamp":…}`. `kind` is `session_lists` for the lists of agent types and
+skills, which come after the first user message of a conversation and again
+when a list changed or left the context, and `workflow_opt_in` for the
+confirmation of a turn the user asked to run as a dynamic workflow. A client
+need not show either. Such a message follows the user message it comes
+with: for a prompt that started a run it is stored without events, like the
+prompt; for a queued message it has `message_start` and `message_end` after
+that message's. A model that takes no system-role message inside a
+conversation is sent the same text in the user role; the history is the
+same.
+
+A user message that names skills (`/name` at its start, `/skill:name`, or
+`$name` anywhere) is stored as the skills' text for the model, with `typed`
+beside `content`: `{"role":"user","content":[…],"typed":"/review src",
+"timestamp":…}`. Show `typed` in place of the content. The session does
+this for `prompt`, `steer` and `follow_up` in every mode; a queued message
+is expanded when it is delivered.
 
 ## Background tasks
 

@@ -143,11 +143,41 @@
   folder, and `SessionStreams::agent` names an agent's streams.
 - `Skill` in the advanced mode: the model loads a skill by its name, and the
   skill's text comes back into the turn; `args` fills in `$ARGUMENTS`. The
-  skills are listed without their files. A skill with `context: fork` in its
+  skills are listed without their files. A skill only you may start
+  (`disable-model-invocation: true`) is not in the list, and `Skill` loads
+  it only in a turn whose prompt holds its `/name`. A skill with
+  `context: fork` in its
   frontmatter runs in an agent of its own, of the type `agent` names, waited
   for or, with `background: true`, in the background with a notice when it
   ends. The basic mode lists the skills with their files and the model reads
   them with `Read`, as before.
+- A skill you name in a prompt, with `/name` at its start, `/skill:name` or
+  `$name`, is written into the conversation by the session, so it works the
+  same in the terminal, with `super -p`, `--mode json`, `--mode rpc`, ACP,
+  the SDK, the daemon and the apps, which sent such a prompt as typed
+  before. In the advanced mode each named skill arrives as the command you
+  typed and the skill as `Skill` hands it over, with the rest of the prompt
+  as its arguments; the basic mode keeps its `<invoked_skill>` text. Every
+  client shows the prompt as you typed it: the stored user message has
+  `typed` beside its content, and session lists show it too.
+- Messages of the role `system` inside a conversation
+  (`{"role":"system","kind":…,"content":…}` in the session history). In the
+  advanced mode the lists of agent types and skills reach the model in one
+  after your first prompt, and again when a list changed or left the
+  context, and a turn you asked to run as a dynamic workflow is confirmed in
+  one after that prompt. A model whose catalog entry says it takes such
+  messages (`supportsMidConvoSystemMessages`) gets them in the system role;
+  every other model gets the same text in the user role, between
+  `<system-reminder>` tags after your prompt. The notices of background
+  tasks stay user-role messages.
+- Rust SDK: `AgentMessage::System` and `AgentMessage::system`,
+  `super_ai::{SystemMessage, Message::System, system_messages_as_user}`,
+  `Model::accepts_system_messages`, `super_coding::system_messages`,
+  `UserMessage::typed`, `super_coding::shown_user_text`,
+  `super_coding::user_text`, `SessionManager::context_messages`, and
+  `super_coding::skills::{typed_command, command_block, holds_command}`.
+  A `UserMessage` literal needs `typed`, and a `match` on `Message` or
+  `AgentMessage` the new variant.
 - `Workflow` takes `scriptPath` to run a script from a file, `name` alone to
   run a saved workflow from `.super/workflows/` or
   `~/.super/agent/workflows/`, `args` for the script's `args`, and
@@ -262,7 +292,8 @@
   returns at once, and a notice brings the workflow's answer when it ends;
   `TaskStop` and `/tasks` stop it, and `Esc` no longer does. The question
   before a run stays. A turn that asks for a workflow still says so to the
-  model. The guide to writing a script is no longer added to the prompt on
+  model, in a system message after the prompt and no longer at the end of
+  the system prompt. The guide to writing a script is no longer added to the prompt on
   such turns: it is the built-in skill `workflow-authoring`, loaded with
   `Skill`. The descriptions of `Workflow` and `Skill` and their parameters,
   and the fixed text around a loaded skill and the list of skills, are
@@ -273,8 +304,10 @@
   `resumeFromRunId` and whose summary says how far the run came; its fixed
   text is a placeholder until it is written.
 - In the advanced mode the system prompt no longer lists the skills with
-  their files; the list comes with the `Skill` tool. An agent's system prompt
-  repeats no list of skills either.
+  their files, nor the agent types; both lists come in a system message of
+  the conversation, so the system prompt stays the same from turn to turn.
+  An agent's system prompt repeats no list either; an agent gets its lists
+  with its task.
 
 - The six earlier agent tools, `spawn_agent`, `send_message`,
   `followup_task`, `wait_agent`, `list_agents` and `interrupt_agent`, are

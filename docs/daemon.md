@@ -259,7 +259,10 @@ platform`: a remote client follows the agent's nested `events` stream.
   `stop_session` cut off is announced once, as stopped, when the daemon
   loads the session again.
 - The daemon builds a session's skills with it, as the terminal does; in the
-  advanced mode the model loads them with `Skill`.
+  advanced mode the model loads them with `Skill`. A prompt that names
+  skills (`/name` at its start, `$name`) is expanded by the daemon's session,
+  whichever client sent it, and every client shows the prompt as typed (the
+  message's `typed`). `firstMessage` of a session is what was typed too.
 - A wake-up the model schedules with `ScheduleWakeup` runs in the daemon's
   session: it keeps the session loaded until it is due, then queues its
   prompt, which starts a run that every attached client sees. It is stored

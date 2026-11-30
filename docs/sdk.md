@@ -315,13 +315,32 @@ In the advanced mode a session with `Read` or `Bash`, or with the workflow
 tool, has the `Skill` tool. It loads the skills of
 `AgentResources::skills` by name, and the built-in skill
 `workflow-authoring`, the guide to writing a workflow script, while dynamic
-workflows are on. The session lists them after the system prompt on each
-request (`super_coding::skills::skill_list_section`), and
+workflows are on. The session lists them in a system message of the
+conversation (`super_coding::skills::skill_list_section`, see
+[System messages](#system-messages)), and
 `super_coding::system_prompt::prompt_context` leaves the list out in the
 advanced mode; the basic mode keeps the list with the skills' files in the
-system prompt and offers no `Skill` tool. A skill with `context: fork` in
+system prompt and offers no `Skill` tool. A skill whose frontmatter has
+`disable-model-invocation: true` is not in the list, and `Skill` loads it
+only while the user's message of the turn holds its command
+(`super_coding::skills::holds_command`). A skill with `context: fork` in
 its frontmatter runs in an agent of the session's `AgentRegistry`, waited for
 or, with `background: true`, as a background task of kind `agent`.
+
+A message a user or a host submits (`AgentSession::prompt`,
+`queue_steering`, `queue_follow_up`, and so every mode and the daemon) that
+names skills, with `/name` at its start, `/skill:name` or `$name`, enters
+the conversation as the skills themselves
+(`super_coding::skills::typed_command`): in the advanced mode two text
+blocks for each skill, the command (`<command-message>`, `<command-name>`,
+`<command-args>`) and the skill as `Skill` hands it over; in the basic mode
+one text with `<invoked_skill>` and `<user_request>`. The stored
+`UserMessage` keeps what the user typed in `typed`, and
+`super_coding::shown_user_text` returns what a client shows for any user
+message: `typed` when it is set, else the text, without the first line the
+terminal writes for its own expansions (`super_coding::user_text`). A
+queued message is expanded when it is delivered, so `reclaim_queued` hands
+it back as typed. An agent's session expands nothing.
 
 While `subagents.enabled` and `workflows.enabled` are on in the advanced
 mode, the main session offers `Workflow` with every request. A run is a
@@ -391,6 +410,34 @@ unless it implements that method. Its branch starts where the
 `worktree.baseRef` setting says (`worktree::start_point`).
 
 The module `super_coding::subagents` and its six tools are gone.
+
+### System messages
+
+`AgentMessage::System` (`super_ai::SystemMessage`: `kind`, `content`,
+`timestamp`) is a message of the role `system` inside the conversation: what
+the session itself tells the model. It is stored with the session like any
+message. `super_coding::system_messages` has the two kinds a session sends,
+each right after the user's message it comes with:
+
+- `session_lists`: the agent types while the session offers `Agent`, then
+  the skills while it offers `Skill`. It comes with the first message of a
+  conversation, and again when a list changed or the message left the
+  context (a compaction, a move to another branch).
+- `workflow_opt_in`: the confirmation that the user asked for this turn to
+  run as a dynamic workflow (`PromptMode::Workflow`).
+
+The session's system prompt holds neither, so it stays the same from turn to
+turn. A model whose `compat` has `supportsMidConvoSystemMessages: true`
+(`Model::accepts_system_messages`) gets a system message in the role its
+API has for it: `system` inside `messages`, `system` or `developer` in a
+chat completion, a `developer` item for the Responses API. Bedrock
+Converse, Google's APIs, Cursor's agent protocol and the pi-messages
+gateway have no such role. Every model that takes none gets the text in the
+user role, between `<system-reminder>` tags, at the end of the user's
+message before it (`super_ai::system_messages_as_user`); the agent loop
+does this before it calls a `StreamFn`, so a custom one sees
+`Message::System` only for a model that takes it. The notices of background tasks, monitor events and messages
+between agents stay `custom` messages in the user role.
 
 ## Wake-ups and worktrees
 
