@@ -28,6 +28,11 @@
 //!   agent gets a notice when it ends or reaches its time limit. Its `cd`
 //!   never carries over, and the result of a command that holds one
 //!   ([`command_rules::holds_cd`]) says so.
+//! - A call whose command only reads may run at the same time as the other
+//!   calls of one answer ([`command_check::runs_together`]): the command is
+//!   read-only by the check of [`crate::tools::read_only`], holds no `cd`,
+//!   `pushd`, `popd` or `chdir`, and does not run in the background. Every
+//!   other call runs alone, in its place.
 //! - `dangerouslyDisableSandbox` is accepted and has no effect: there is no
 //!   sandbox.
 
@@ -35,6 +40,7 @@ use crate::background::{HostedTask, TaskEnd, TaskEndStatus};
 use crate::placeholder;
 use crate::tool::{AgentTool, DynTool, ExecutionMode, ToolResult, ToolSession, ToolUpdateSink};
 use crate::tools::arguments;
+use crate::tools::command_check;
 use crate::tools::command_rules;
 use crate::tools::path;
 use crate::tools::shell::{self, ShellKind, ShellProcess};
@@ -717,6 +723,20 @@ impl AgentTool for BashTool {
     /// before it has ended, and the call after it sees what it did.
     fn execution_mode(&self) -> ExecutionMode {
         ExecutionMode::Sequential
+    }
+
+    /// A command that only reads and leaves the shell in its folder may run
+    /// at the same time as other calls ([`command_check::runs_together`]).
+    /// One that runs in the background runs alone like every other
+    /// command: its task is registered before the next call starts.
+    fn execution_mode_for(&self, args: &Value) -> ExecutionMode {
+        let background = args["run_in_background"].as_bool().unwrap_or(false);
+        let command = args["command"].as_str().unwrap_or_default();
+        if !background && command_check::runs_together(command, &self.shell()) {
+            ExecutionMode::Parallel
+        } else {
+            ExecutionMode::Sequential
+        }
     }
 
     /// One placeholder per shell family, so the text can name the syntax of

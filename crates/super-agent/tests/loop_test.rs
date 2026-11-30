@@ -1421,3 +1421,177 @@ async fn a_tool_is_not_asked_when_every_call_of_the_run_runs_alone() {
     assert!(tool.asked.lock().unwrap().is_empty());
     assert_eq!(result_ids(&messages), ["t0", "t1"]);
 }
+
+/// A tool that runs together with others and makes the file `marker` in
+/// its folder.
+struct MarkerTool(std::path::PathBuf);
+
+#[async_trait::async_trait]
+impl AgentTool for MarkerTool {
+    fn name(&self) -> &str {
+        "marker"
+    }
+
+    fn description(&self) -> String {
+        "make the marker file".into()
+    }
+
+    fn parameters(&self) -> Value {
+        json!({"type": "object"})
+    }
+
+    async fn execute(
+        &self,
+        _id: &str,
+        _args: Value,
+        _cancel: CancellationToken,
+        _on_update: Option<ToolUpdateSink>,
+    ) -> anyhow::Result<ToolResult> {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        std::fs::write(self.0.join("marker"), "")?;
+        Ok(ToolResult::text("made"))
+    }
+}
+
+fn result_texts(messages: &[AgentMessage]) -> Vec<(String, bool, String)> {
+    messages
+        .iter()
+        .filter_map(|message| match message {
+            AgentMessage::ToolResult(result) => Some((
+                result.tool_call_id.clone(),
+                result.is_error,
+                result
+                    .content
+                    .iter()
+                    .filter_map(|block| match block {
+                        ContentBlock::Text { text, .. } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<String>(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Two Bash calls that only read wait for a file that the call after them
+/// makes. A Bash call that ran alone would wait until its time limit,
+/// since the call after it would not have started.
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_calls_that_only_read_run_together_and_answer_in_the_order_of_the_calls() {
+    use super_agent::tools::bash::BashTool;
+
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().canonicalize().unwrap();
+    let bash = Arc::new(BashTool::new(cwd.clone()));
+    let wait = |word: &str| {
+        json!({
+            "command": format!("until test -e marker; do sleep 0.05; done; echo {word}"),
+            "timeout": 20_000,
+        })
+    };
+    for word in ["first", "second"] {
+        assert_eq!(
+            bash.execution_mode_for(&wait(word)),
+            super_agent::ExecutionMode::Parallel
+        );
+    }
+    let config = scripted_config(vec![
+        answer(vec![
+            call("b0", "Bash", wait("first")),
+            call("b1", "Bash", wait("second")),
+            call("m", "marker", json!({})),
+        ]),
+        assistant_text("done", StopReason::Stop),
+    ]);
+    let ended: Arc<Mutex<Vec<String>>> = Default::default();
+    let emit: super_agent::EventSink = {
+        let ended = ended.clone();
+        Arc::new(move |event: AgentEvent| {
+            if let AgentEvent::ToolExecutionEnd { tool_call_id, .. } = event {
+                ended.lock().unwrap().push(tool_call_id);
+            }
+        })
+    };
+    let messages = run_agent_loop(
+        vec![AgentMessage::user("go")],
+        AgentContext {
+            tools: vec![bash, Arc::new(MarkerTool(cwd))],
+            ..Default::default()
+        },
+        config,
+        CancellationToken::new(),
+        emit,
+    )
+    .await;
+
+    assert_eq!(
+        result_texts(&messages),
+        [
+            ("b0".to_string(), false, "first".to_string()),
+            ("b1".to_string(), false, "second".to_string()),
+            ("m".to_string(), false, "made".to_string()),
+        ]
+    );
+    // The call that made the file ended first, though it stands last.
+    let mut ended = ended.lock().unwrap().clone();
+    assert_eq!(ended[0], "m", "{ended:?}");
+    ended.sort();
+    assert_eq!(ended, ["b0", "b1", "m"]);
+}
+
+/// A `cd` only reads by the check, and still runs alone: the call after it
+/// starts where it left the shell, and the calls before it have ended.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_bash_call_with_cd_runs_alone_so_the_next_call_sees_the_folder() {
+    use super_agent::tools::bash::BashTool;
+    use super_agent::{ShellDirectory, ToolSession};
+
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().canonicalize().unwrap();
+    std::fs::create_dir(cwd.join("sub")).unwrap();
+    // A session whose `cd` carries over, as the main session's does.
+    let session = ToolSession {
+        shell: Some(Arc::new(ShellDirectory::new())),
+        ..ToolSession::new()
+    };
+    let bash = BashTool::new(cwd.clone()).for_session(&session).unwrap();
+    assert_eq!(
+        bash.execution_mode_for(&json!({"command": "cd sub"})),
+        super_agent::ExecutionMode::Sequential
+    );
+    let config = scripted_config(vec![
+        answer(vec![
+            call("p0", "Bash", json!({"command": "sleep 0.3; pwd -P"})),
+            call("c", "Bash", json!({"command": "cd sub"})),
+            call("p1", "Bash", json!({"command": "pwd -P"})),
+            call("p2", "Bash", json!({"command": "pwd -P"})),
+        ]),
+        assistant_text("done", StopReason::Stop),
+    ]);
+    let messages = run_agent_loop(
+        vec![AgentMessage::user("go")],
+        AgentContext {
+            tools: vec![bash],
+            ..Default::default()
+        },
+        config,
+        CancellationToken::new(),
+        Arc::new(|_| {}),
+    )
+    .await;
+
+    let here = cwd.display().to_string();
+    let sub = cwd.join("sub").display().to_string();
+    assert_eq!(
+        result_texts(&messages),
+        [
+            ("p0".to_string(), false, here),
+            ("c".to_string(), false, "(no output)".to_string()),
+            ("p1".to_string(), false, sub.clone()),
+            ("p2".to_string(), false, sub),
+        ]
+    );
+}

@@ -3496,3 +3496,86 @@ async fn a_message_that_reaches_an_agent_after_its_last_turn_belongs_to_its_run(
     queued(&fixture.session, &collected);
     assert_eq!(notices_in(&collected), 1);
 }
+
+/// One answer with a call for each of `calls`: its id, tool and arguments.
+#[cfg(unix)]
+fn tool_calls(calls: Vec<(&str, &str, Value)>) -> AssistantMessage {
+    let mut message = AssistantMessage::empty("openai-responses", "scripted", "scripted");
+    for (id, name, arguments) in calls {
+        message
+            .content
+            .push(super_ai::ContentBlock::ToolCall(super_ai::ToolCall {
+                id: id.into(),
+                name: name.into(),
+                arguments,
+                thought_signature: None,
+            }));
+    }
+    message.stop_reason = StopReason::ToolUse;
+    message
+}
+
+/// Two `Bash` calls of one answer that only read run at the same time as
+/// each other and as the call after them: each waits for a file that the
+/// test makes once that last call has started. A `Bash` call that ran
+/// alone would keep the last call from starting.
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_calls_of_one_answer_that_only_read_run_together() {
+    let wait = |word: &str| {
+        json!({
+            "command": format!("until test -e marker; do sleep 0.05; done; echo {word}"),
+            "timeout": 20_000,
+        })
+    };
+    let fixture = fixture_with(
+        core_tools,
+        vec![(
+            "main",
+            vec![
+                Some(tool_calls(vec![
+                    ("b0", "Bash", wait("first")),
+                    ("b1", "Bash", wait("second")),
+                    ("g", "Gate", json!({})),
+                ])),
+                Some(text("done")),
+            ],
+        )],
+    );
+    let session = fixture.session.clone();
+    let turn = tokio::spawn(async move { session.prompt(vec![AgentMessage::user("main")]).await });
+    let entered = fixture.entered.clone();
+    eventually("the call after the two commands starts", || {
+        entered.load(Ordering::SeqCst)
+    })
+    .await;
+    std::fs::write(fixture.directory.path().join("marker"), "").unwrap();
+    fixture.gate.notify_one();
+    tokio::time::timeout(std::time::Duration::from_secs(15), turn)
+        .await
+        .expect("the turn ends")
+        .unwrap();
+
+    // The results come back in the order of the calls.
+    let results: Vec<(String, bool, String)> = fixture.seen.of("main")[1]
+        .context
+        .messages
+        .iter()
+        .filter_map(|message| match message {
+            Message::ToolResult(result) => Some((
+                result.tool_call_id.clone(),
+                result.is_error,
+                texts(result).concat(),
+            )),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        results,
+        [
+            ("b0".to_string(), false, "first".to_string()),
+            ("b1".to_string(), false, "second".to_string()),
+            ("g".to_string(), false, "Gate done".to_string()),
+        ]
+    );
+}

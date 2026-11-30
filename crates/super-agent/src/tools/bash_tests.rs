@@ -1080,3 +1080,123 @@ async fn output_and_errors_come_back_in_the_order_they_were_written() {
         assert_eq!(lines[4], "5", "{text}");
     }
 }
+
+fn mode_of(bash: &BashTool, args: Value) -> ExecutionMode {
+    bash.execution_mode_for(&bash.prepare_arguments(args))
+}
+
+/// A Bash tool whose commands would run in the shell named `shell`.
+fn tool_for(shell: &str) -> BashTool {
+    let mut bash = tool();
+    bash.shell_path = Some(shell.into());
+    bash
+}
+
+#[test]
+fn a_command_that_only_reads_may_run_together_with_other_calls() {
+    let bash = tool_for("/bin/zsh");
+    // Nothing is known of a call without its arguments: it runs alone.
+    assert_eq!(bash.execution_mode(), ExecutionMode::Sequential);
+    for command in [
+        "ls -la",
+        "git log --oneline -5 | head -3",
+        "test -f a.txt && cat a.txt",
+        "rg -n 'fn main' . | head -20",
+    ] {
+        assert_eq!(
+            mode_of(&bash, json!({"command": command})),
+            ExecutionMode::Parallel,
+            "{command}"
+        );
+    }
+    for command in [
+        "rm a.txt",
+        "ls > out.txt",
+        "echo $HOME",
+        "cargo build",
+        "git commit -m x",
+        "",
+        "   ",
+    ] {
+        assert_eq!(
+            mode_of(&bash, json!({"command": command})),
+            ExecutionMode::Sequential,
+            "{command}"
+        );
+    }
+    // A call without a command, or with one that is no text.
+    assert_eq!(mode_of(&bash, json!({})), ExecutionMode::Sequential);
+    assert_eq!(
+        mode_of(&bash, json!({"command": 5})),
+        ExecutionMode::Sequential
+    );
+}
+
+#[test]
+fn a_command_with_cd_and_one_in_the_background_run_alone() {
+    let bash = tool_for("bash");
+    // Each of these is read-only by the check, and the call after it must
+    // see where the shell is.
+    for command in ["cd sub", "cd sub && ls", "ls; cd ..", "builtin cd sub"] {
+        assert_eq!(
+            mode_of(&bash, json!({"command": command})),
+            ExecutionMode::Sequential,
+            "{command}"
+        );
+    }
+    assert_eq!(
+        mode_of(&bash, json!({"command": "ls"})),
+        ExecutionMode::Parallel
+    );
+    for background in [json!(true), json!("true")] {
+        assert_eq!(
+            mode_of(
+                &bash,
+                json!({"command": "ls", "run_in_background": background})
+            ),
+            ExecutionMode::Sequential
+        );
+    }
+    assert_eq!(
+        mode_of(&bash, json!({"command": "ls", "run_in_background": false})),
+        ExecutionMode::Parallel
+    );
+}
+
+#[test]
+fn under_powershell_cmd_and_an_unknown_shell_every_command_runs_alone() {
+    for shell in [
+        "pwsh.exe",
+        "powershell.exe",
+        "cmd.exe",
+        "nu",
+        "/opt/bin/elvish",
+    ] {
+        for command in ["ls", "dir", "Get-ChildItem", "git status"] {
+            assert_eq!(
+                mode_of(&tool_for(shell), json!({"command": command})),
+                ExecutionMode::Sequential,
+                "{shell}: {command}"
+            );
+        }
+    }
+    // fish is read like a POSIX shell, with its own reading of quotes.
+    let fish = tool_for("/usr/local/bin/fish");
+    assert_eq!(
+        mode_of(&fish, json!({"command": "ls -la"})),
+        ExecutionMode::Parallel
+    );
+    assert_eq!(
+        mode_of(&fish, json!({"command": r"echo 'a\'b'"})),
+        ExecutionMode::Sequential
+    );
+    // A shell without `[[` as a keyword runs what stands inside.
+    assert_eq!(
+        mode_of(&tool_for("zsh"), json!({"command": "[[ -f a.txt ]]"})),
+        ExecutionMode::Parallel
+    );
+    assert_eq!(
+        mode_of(&tool_for("/bin/dash"), json!({"command": "[[ -f a.txt ]]"})),
+        ExecutionMode::Sequential
+    );
+}
