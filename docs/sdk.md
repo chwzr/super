@@ -371,13 +371,24 @@ letters or digits, `RunRecord::run_id`); it ends with a notice, and
 script in the session's folder of workflows
 (`super_coding::session::manager::workflows_dir`, `<file without
 .jsonl>/workflows/<run id>.js`; `<temp>/super-workflows/<session id>/` for a
-session in memory), and its journal of finished agent calls beside it
-(`<run id>.journal.jsonl`), each call as it finishes: the engine reports
-every change of a run's journal to its runner
+session in memory), and its journal of agent calls beside it
+(`<run id>.journal.jsonl`), each call as it starts and as it ends: the
+engine reports every change of a run's journal to its runner
 (`super_workflow::AgentRunner::journal_changed`,
-`super_workflow::JournalChange`), and the session's runner adds it to the
-file. `WorkflowRuntime::journal_for(run_id)` reads it back for a run that
-resumes another, also one the end of its process cut off. The session stores
+`super_workflow::JournalChange`: `Started`, `Completed`, `Failed`,
+`Invalidated`), and the session's runner adds it to the file.
+`WorkflowRuntime::journal_for(run_id)` reads it back for a run that
+resumes another, also one the end of its process cut off. A
+`super_workflow::Journal` knows each call by its position, with its
+`CallKey` (the prompt and the `schema`, `model` and `effort` of the call)
+and its `CallState`: `Completed` with the answer, `Failed`, or `Unfinished`
+for a call that started and did not end. A resumed run reuses a completed
+call with the same key, runs an unfinished one with the same key again, and
+ends the reuse at any other call. A runner answers
+`AgentOutcome::Refused` for a call a usage limit refused: the script gets
+null, and the journal keeps the call unfinished. A `Workflow` call that
+gave the script's text records the saved script as read
+(`details.fileRead`, as the file tools do). The session stores
 when each run starts and ends (`workflow_run` entries,
 `super_coding::stored_state`); a run that still runs by that record when the
 session is loaded again was cut off: it is marked stopped and its notice
@@ -437,18 +448,23 @@ The module `super_coding::subagents` and its six tools are gone.
 `AgentMessage::System` (`super_ai::SystemMessage`: `kind`, `content`,
 `timestamp`) is a message of the role `system` inside the conversation: what
 the session itself tells the model. It is stored with the session like any
-message. `super_coding::system_messages` has the two kinds a session sends,
-each right after the user's message it comes with:
+message. `super_coding::system_messages` has the three kinds a session
+sends, each right after the user's message it comes with:
 
 - `session_lists`: the agent types while the session offers `Agent`, then
   the skills while it offers `Skill`. It comes with the first message of a
   conversation, and again when a list changed or the message left the
   context (a compaction, a move to another branch).
+- `workflow_size`: the size workflows are advised to have
+  (`workflows.size`), when it is no longer the one the session started
+  with, which the description of `Workflow` names. It comes with the next
+  message of the user while the session offers `Workflow`, once for each
+  change, and again when the message left the context.
 - `workflow_opt_in`: the confirmation that the user asked for this turn to
   run as a dynamic workflow (`PromptMode::Workflow`).
 
-The session's system prompt holds neither, so it stays the same from turn to
-turn. A model whose `compat` has `supportsMidConvoSystemMessages: true`
+The session's system prompt holds none of them, so it stays the same from
+turn to turn, and so do the descriptions of the tools. A model whose `compat` has `supportsMidConvoSystemMessages: true`
 (`Model::accepts_system_messages`) gets a system message in the role its
 API has for it: `system` inside `messages`, `system` or `developer` in a
 chat completion, a `developer` item for the Responses API. Bedrock
@@ -565,7 +581,8 @@ session in the basic mode; the others are there in both modes.
 session keeps a record of what each read returned, and `Edit` and `Write`
 refuse a file that was not read or that changed on disk since
 ([README](../README.md#file-tools)). `AgentSession::file_state` returns that
-record (`super_agent::FileStates`). Every `Read`, `Edit` and `Write` result
+record (`super_agent::FileStates`). Every `Read`, `Edit` and `Write` result,
+and the result of a `Workflow` call for the script it gave,
 carries what it recorded in `details.fileRead` (`FileRead::to_json`: `path`,
 `at`, `modified`, `len`, `whole`, `fingerprint`), and a session loaded from
 its file (and a stored agent's session when it is loaded) takes the record

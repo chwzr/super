@@ -254,7 +254,7 @@ platform`: a remote client follows the agent's nested `events` stream.
   daemon's session as a background task, so the daemon keeps the session
   loaded until it ends; its script and journal are stored in the folder
   beside the session's file (`<file without .jsonl>/workflows/`), the
-  journal call by call as the run goes, and a run the session started before
+  journal call by call as each starts and ends, and a run the session started before
   it was loaded again can be resumed from there. A run that a `shutdown` or
   `stop_session` cut off is announced once, as stopped, when the daemon
   loads the session again.

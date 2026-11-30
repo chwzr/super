@@ -221,18 +221,52 @@
   `super_coding::skills::{typed_command, command_block, holds_command}`.
   A `UserMessage` literal needs `typed`, and a `match` on `Message` or
   `AgentMessage` the new variant.
-- `Workflow` takes `scriptPath` to run a script from a file, `name` alone to
-  run a saved workflow from `.super/workflows/` or
+- `Workflow` takes `scriptPath` to run a script from a file, `name` to
+  select a saved workflow from `.super/workflows/` or
   `~/.super/agent/workflows/`, `args` for the script's `args`, and
   `resumeFromRunId` to replay the finished agent calls of an earlier run up
-  to the first one whose prompt changed. Every run saves its script and its
-  journal of finished agent calls in the session's folder of workflows, so a
-  run can be resumed after the session was opened again.
+  to the first call that failed or is no longer the same call: a call is
+  the same while its position, its prompt and its `schema`, `model` and
+  `effort` are. A call that was still out when the earlier run stopped, or
+  that a usage limit refused, only runs again itself, and the calls that
+  finished after it are still replayed. `name` selects a saved workflow also
+  beside `script`, whose text is then what runs, and a name no saved
+  workflow has is an error; a run is named by the `meta.name` of its script.
+  Every run saves its script and its journal of agent calls in the session's
+  folder of workflows, so a run can be resumed after the session was opened
+  again. A script the agent wrote in its call counts as read where the run
+  saved it, so `Edit` and `Write` change it without a `Read` first.
+- `workflows.size` has a row in `/settings`, `Dynamic workflow size`, with
+  `small`, `medium`, `large` and `unrestricted`. Medium now means fewer than
+  10 agents, where it meant fewer than 15. The description of `Workflow`
+  tells the agent of the size the session started with: the default while
+  you chose none, your size when you chose one, and nothing for
+  `unrestricted`. A size you change while a session runs reaches the agent
+  in a system message of kind `workflow_size` with your next message; the
+  wording for a chosen size and for the two notices is a placeholder until
+  it is written. A settings file keeps `workflows.size` only once a size was
+  chosen.
+- The guide to writing a workflow script is prompt text in
+  `super_agent::placeholder::SLOTS` like every other: its text
+  (`Skill.workflow-authoring.text`), its example scripts
+  (`Skill.workflow-authoring.example.*`) and its sentence on the size
+  (`Skill.workflow-authoring.size_advice`). It no longer asks for a `name`
+  beside the script.
+- A workflow script may nest more deeply: an expression inside another
+  counts one step of the 64 a script may nest, where it counted seven, so
+  an agent call inside two functions inside `map`, `parallel` and a stage of
+  `pipeline` is a script that runs.
 - Rust SDK: `AgentResources::skills`, `super_coding::skills::{skill_list_section,
   load, skill_text}`, `RunRecord::run_id` and `script_path`,
   `WorkflowRuntime::find`, `journal_for` and `directory`,
-  `super_coding::session::manager::workflows_dir` and
-  `super_workflow::Journal::completed`.
+  `super_coding::session::manager::workflows_dir`,
+  `super_workflow::{CallKey, CallState}`, `Journal::{calls, completed,
+  record_started, record_failed}`, `AgentOutcome::Refused`,
+  `WorkflowSettings::effective_size`, `WorkflowSize::next` and
+  `super_coding::system_messages::{WORKFLOW_SIZE, workflow_size}`.
+  `WorkflowSettings::size` is an `Option`, `Journal::record_completed` takes
+  a `CallKey` or a prompt, and a `match` on `AgentOutcome` or `JournalChange`
+  needs the new variants.
 - `ScheduleWakeup`, in the advanced mode, brings the agent back after a
   delay of one minute to one hour with the prompt it gave, as a turn of its
   own or as the next round of a self-paced loop, or ends the loop. A call
@@ -324,7 +358,8 @@
   `~/.super/agent/keybindings.json`, and the footer and `/hotkeys` name the
   key it is bound to; bound to a key that has an action, it stops the tasks
   while any run and leaves the key to that action otherwise.
-- A workflow run's journal is written call by call as the run goes
+- A workflow run's journal is written call by call as the run goes, each
+  call when it starts and again when it ends
   (`<run id>.journal.jsonl`), so a run cut off by the end of its process can
   be resumed with `resumeFromRunId` after a restart. Such a run is announced
   once, as stopped, with a notice when the session is opened again; the
@@ -495,9 +530,7 @@
 - `TaskStop` and `stop_task` stop a background agent, a background skill
   among them, by its name as well as by its id: the task of an agent that
   was given a name has that name, which passes to the newest agent that was
-  given it. A workflow run that a
-  `Workflow` call named with `name` is stopped by that name; its task was
-  named after the script.
+  given it. A workflow run is stopped by the name its script gives it.
 - `TaskStop` and `stop_task` stop a background command or a monitor by the
   `description` its call gave it, as they stop an agent by its description.
   A name that several running tasks share is refused with "Several running

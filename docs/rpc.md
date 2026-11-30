@@ -263,9 +263,11 @@ A message with `role: "system"` is what the session itself tells the model
 inside the conversation: `{"role":"system","kind":"…","content":"…",
 "timestamp":…}`. `kind` is `session_lists` for the lists of agent types and
 skills, which come after the first user message of a conversation and again
-when a list changed or left the context, and `workflow_opt_in` for the
+when a list changed or left the context, `workflow_size` for the size
+workflows are advised to have, after the user's next message when
+`workflows.size` changed while the session ran, and `workflow_opt_in` for the
 confirmation of a turn the user asked to run as a dynamic workflow. A client
-need not show either. Such a message follows the user message it comes
+need not show any of them. Such a message follows the user message it comes
 with: for a prompt that started a run it is stored without events, like the
 prompt; for a queued message it has `message_start` and `message_end` after
 that message's. A model that takes no system-role message inside a
@@ -313,12 +315,13 @@ or by the model gets no notice: it ends with `task_ended` and
 `status: "stopped"`.
 
 A `Workflow` call starts its run as a task of kind `workflow` whose id is the
-run's id (`wf_` and eight letters or digits) and whose `name` is the call's
-`name`, else the script's, while no other running task has it; its notice's `result` is the
+run's id (`wf_` and eight letters or digits) and whose `name` is the
+`meta.name` of the script, while no other running task has it; its notice's `result` is the
 workflow's answer. The call's result has `details.runId`, `details.name`,
 `details.scriptPath` (where the run's script was saved, or `null`) and
 `details.resumedFrom` (the run whose finished agent calls it replays, or
-`null`). The question before a run starts is the `approval_request` of kind
+`null`), and `details.fileRead` when the call gave the script's text, which
+then counts as read where the run saved it. The question before a run starts is the `approval_request` of kind
 `workflow` above. The session stores each run's start and end (`custom`
 entries with `customType: "workflow_run"`: `runId`, `name`, `description`,
 `status`, `at`). A run that the end of its process cut off is announced once

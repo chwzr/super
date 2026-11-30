@@ -435,8 +435,8 @@ and start the run; turn `Dynamic workflows` off there to keep runs out.
 
 - A run starts in the background and the call returns at once with the run's
   id, `wf_` and eight letters or digits. The run is a background task with
-  that id, named by the call's `name` or else by the script, while no other
-  running task has that name: `/tasks` and `TaskStop` stop it by either,
+  that id, named by the `meta.name` of its script while no other running
+  task has that name: `/tasks` and `TaskStop` stop it by either,
   and when it ends its answer
   reaches the agent in a notice, which starts a new turn if the agent is
   idle. `Esc` stops the turn, not the run.
@@ -444,22 +444,43 @@ and start the run; turn `Dynamic workflows` off there to keep runs out.
   `name` alone, from a saved workflow in `.super/workflows/` of a trusted
   project or in `~/.super/agent/workflows/`. The project is the one SUPER
   found the session's skills in, trusted as they are (`--approve` counts),
-  also while the session works in a worktree. Along with `script`, `name` only
-  names the run. `args` reaches the script as `args`. `description` and
+  also while the session works in a worktree. `name` selects a saved
+  workflow also along with `script`: the text of `script` is then what runs,
+  and a name no saved workflow has is an error. Along with `scriptPath` it
+  is not looked at. `args` reaches the script as `args`. `description` and
   `title` are accepted and not used.
 - Every run saves its script in the session's folder, as
   `<session file without .jsonl>/workflows/<run id>.js`, and the call names
-  the file, so a later call can run it again with `scriptPath`. Its
-  finished agent calls are kept next to it in `<run id>.journal.jsonl`, each
-  as soon as it finishes, so a run that was cut off when SUPER ended can be
-  resumed after a restart. Such a run is announced once, as stopped, when the
-  session is opened again.
+  the file, so a later call can run it again with `scriptPath`. A script
+  the agent wrote in its call counts as read where the run saved it, so
+  `Edit` and `Write` change that file without a `Read` first. The run's
+  agent calls are kept next to it in `<run id>.journal.jsonl`, each
+  as soon as it starts and again as soon as it ends, so a run that was cut
+  off when SUPER ended can be resumed after a restart. Such a run is
+  announced once, as stopped, when the session is opened again.
 - `resumeFromRunId` starts a run that replays the finished agent calls of an
   earlier run of the session, also one from before the session was opened
-  again, up to the first call whose prompt changed; from there the agents run
-  again. A run that is still running cannot be resumed.
+  again. A call is the same call while its position, its prompt and its
+  `schema`, `model` and `effort` are the same. The replay ends at the first
+  call that is another call or that failed in the earlier run: that call and
+  every call after it run again. A call that was still out when the earlier
+  run stopped, or that a usage limit refused, only runs again itself, and
+  the calls that finished after it are still replayed. A run that is still
+  running cannot be resumed.
 
-One workflow can start up to 1,000 agents, with 16 active at once. Workflow
+`workflows.size` is how many agents the agent is advised to aim for in one
+workflow: `small` is fewer than 5, `medium` fewer than 10, `large` fewer
+than 50, and `unrestricted` gives no number. It is advice, not a limit.
+While you have set none, it is `medium`. `/settings` has the row
+`Dynamic workflow size` for it. A session tells the agent of the size it
+started with; when you change the size while it runs, the agent hears of
+the new one with your next message. In a terminal attached to the SUPER
+daemon, the session takes a new size when the daemon loads it again.
+
+One workflow can start up to 1,000 agents, with 16 active at once. A script
+may nest 64 steps deep: a statement is one step, the body of a function is
+one, and so is each expression inside another, such as an argument of a
+call. Workflow
 scripts cannot read files, use the network, load modules, or start processes.
 Only their child agents use SUPER tools. Each one is saved and sent like a
 subagent (see [Subagents](#subagents)), so the apps list it among the
