@@ -9,6 +9,10 @@
 //! them without their files ([`skill_list_section`]) and the model loads one
 //! with the `Skill` tool ([`load`]), which can also run it in an agent of its
 //! own when its frontmatter asks for that ([`SkillRun`]).
+//!
+//! A skill the user names in a message is in the conversation when the
+//! message reaches the model: the session writes the message as the skill's
+//! blocks ([`typed_command`]) and keeps what the user typed beside them.
 
 use std::path::{Path, PathBuf};
 
@@ -96,6 +100,85 @@ pub fn expand_invocation(invocation: &SkillInvocation, skills: &[Skill]) -> Resu
     output.push_str(&invocation.request);
     output.push_str("\n</user_request>");
     Ok(output)
+}
+
+/// The first block a typed skill command becomes for the model in the
+/// advanced mode: three lines that say which command the user typed and
+/// with what.
+pub fn command_block(name: &str, args: &str) -> String {
+    format!(
+        "<command-message>{name}</command-message>\n<command-name>/{name}</command-name>\n<command-args>{args}</command-args>"
+    )
+}
+
+/// A user's message that names skills (see [`parse_invocation`]), as the
+/// conversation holds it: `typed`, what the user typed, for clients, and
+/// for the model the skills themselves.
+///
+/// With `advanced`, each named skill is two text blocks: the command the
+/// user typed ([`command_block`]) and the skill as the `Skill` tool hands
+/// it over ([`skill_text`] under `Skill.loaded`), with the rest of the
+/// message as its arguments. Without it, the basic mode's one text of
+/// [`expand_invocation`]. Image blocks of the message follow.
+///
+/// `display` is the text the names are read from, what the user saw while
+/// typing; `text` is the same input as the model would read it, from which
+/// the rest of the message is taken. `None` when the message names no
+/// skill; an error when a named skill cannot be read.
+pub fn typed_command(
+    display: &str,
+    text: &str,
+    images: Vec<super_ai::ContentBlock>,
+    skills: &[Skill],
+    advanced: bool,
+) -> Result<Option<super_ai::UserMessage>> {
+    use super_ai::{ContentBlock, UserContent, UserMessage};
+    let Some(named) = parse_invocation(display.trim(), skills) else {
+        return Ok(None);
+    };
+    // The rest of the message as the model reads it; what the user saw
+    // stands in when the two do not start with the same commands.
+    let request = parse_invocation(text.trim(), skills)
+        .map(|invocation| invocation.request)
+        .unwrap_or_else(|| named.request.clone());
+    let invocation = SkillInvocation {
+        skill_names: named.skill_names,
+        request,
+    };
+    let content = if advanced {
+        let mut blocks = Vec::with_capacity(invocation.skill_names.len() * 2 + images.len());
+        for name in &invocation.skill_names {
+            let skill = skills
+                .iter()
+                .find(|skill| &skill.name == name)
+                .with_context(|| format!("invoked skill `{name}` is not available"))?;
+            let loaded = load(skill)?;
+            blocks.push(ContentBlock::text(command_block(name, &invocation.request)));
+            blocks.push(ContentBlock::text(skill_text(
+                "Skill.loaded",
+                name,
+                Some(&skill.file_path),
+                &loaded.body,
+                Some(&invocation.request),
+            )));
+        }
+        blocks.extend(images);
+        UserContent::Blocks(blocks)
+    } else {
+        let expanded = expand_invocation(&invocation, skills)?;
+        if images.is_empty() {
+            UserContent::Text(expanded)
+        } else {
+            let mut blocks = vec![ContentBlock::text(expanded)];
+            blocks.extend(images);
+            UserContent::Blocks(blocks)
+        }
+    };
+    Ok(Some(UserMessage {
+        content,
+        typed: Some(display.trim().to_string()),
+        timestamp: super_ai::now_ms(),
+    }))
 }
 
 /// Split a Markdown document into (frontmatter, body).
@@ -581,6 +664,155 @@ mod tests {
         assert_eq!(expanded.matches("Review instructions").count(), 1);
         assert_eq!(expanded.matches("Test instructions").count(), 1);
         assert!(expanded.ends_with("<user_request>\ninspect it\n</user_request>"));
+    }
+
+    fn typed_text(message: &super_ai::UserMessage) -> Vec<String> {
+        match &message.content {
+            super_ai::UserContent::Text(text) => vec![text.clone()],
+            super_ai::UserContent::Blocks(blocks) => blocks
+                .iter()
+                .map(|block| match block {
+                    super_ai::ContentBlock::Text { text, .. } => text.clone(),
+                    super_ai::ContentBlock::Image { .. } => "[image]".to_string(),
+                    other => panic!("unexpected block {other:?}"),
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_typed_command_becomes_the_command_and_the_skill_as_the_tool_hands_it_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let review = dir.path().join("review.md");
+        let tests = dir.path().join("tests.md");
+        std::fs::write(
+            &review,
+            "---\nname: review\n---\nReview $ARGUMENTS carefully.\n",
+        )
+        .unwrap();
+        std::fs::write(&tests, "Write the tests.").unwrap();
+        let skills = vec![
+            skill("review", review.clone()),
+            skill("tests", tests.clone()),
+        ];
+        let command = |name: &str, args: &str| {
+            format!(
+                "<command-message>{name}</command-message>\n<command-name>/{name}</command-name>\n<command-args>{args}</command-args>"
+            )
+        };
+
+        // One command: three lines that name it, then the skill with the
+        // arguments in their place.
+        let message = typed_command(
+            "/review src/a.rs",
+            "/review src/a.rs",
+            Vec::new(),
+            &skills,
+            true,
+        )
+        .unwrap()
+        .expect("a skill command");
+        assert_eq!(message.typed.as_deref(), Some("/review src/a.rs"));
+        assert_eq!(
+            typed_text(&message),
+            [
+                command("review", "src/a.rs"),
+                skill_text(
+                    "Skill.loaded",
+                    "review",
+                    Some(&review),
+                    "Review $ARGUMENTS carefully.\n",
+                    Some("src/a.rs")
+                ),
+            ]
+        );
+        assert!(typed_text(&message)[1].contains("Review src/a.rs carefully."));
+
+        // Several names: each skill gets its own two blocks, with the rest
+        // of the message as its arguments. The other forms stay.
+        let message = typed_command(
+            "$review /skill:tests inspect it",
+            "$review /skill:tests inspect it",
+            Vec::new(),
+            &skills,
+            true,
+        )
+        .unwrap()
+        .unwrap();
+        let blocks = typed_text(&message);
+        assert_eq!(blocks.len(), 4);
+        assert_eq!(blocks[0], command("review", "inspect it"));
+        assert_eq!(blocks[2], command("tests", "inspect it"));
+        assert_eq!(
+            blocks[3],
+            skill_text(
+                "Skill.loaded",
+                "tests",
+                Some(&tests),
+                "Write the tests.",
+                Some("inspect it")
+            )
+        );
+        // `$name` anywhere in the message: the whole message is the rest.
+        let message = typed_command(
+            "please use $tests here",
+            "please use $tests here",
+            Vec::new(),
+            &skills,
+            true,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            typed_text(&message)[0],
+            command("tests", "please use $tests here")
+        );
+
+        // The names come from what the user saw, the rest from what the
+        // model reads; an image of the message follows the blocks.
+        let image = super_ai::ContentBlock::Image {
+            data: "aGk=".into(),
+            mime_type: "image/png".into(),
+        };
+        let message = typed_command(
+            "/tests [paste #1 +2 lines]",
+            "/tests one $review\ntwo",
+            vec![image],
+            &skills,
+            true,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(message.typed.as_deref(), Some("/tests [paste #1 +2 lines]"));
+        let blocks = typed_text(&message);
+        assert_eq!(blocks.len(), 3, "{blocks:?}");
+        assert_eq!(blocks[0], command("tests", "one $review\ntwo"));
+        assert_eq!(blocks[2], "[image]");
+
+        // The basic mode keeps its one text.
+        let message = typed_command("/tests go", "/tests go", Vec::new(), &skills, false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(message.typed.as_deref(), Some("/tests go"));
+        let text = typed_text(&message);
+        assert_eq!(text.len(), 1);
+        assert!(text[0].contains("<invoked_skill name=\"tests\""));
+        assert!(text[0].ends_with("<user_request>\ngo\n</user_request>"));
+
+        // A message that names no skill is not a command, and a skill
+        // whose file is gone is an error.
+        assert!(
+            typed_command("/unknown go", "/unknown go", Vec::new(), &skills, true)
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            typed_command("just text", "just text", Vec::new(), &skills, true)
+                .unwrap()
+                .is_none()
+        );
+        std::fs::remove_file(&tests).unwrap();
+        assert!(typed_command("/tests go", "/tests go", Vec::new(), &skills, true).is_err());
     }
 
     #[test]

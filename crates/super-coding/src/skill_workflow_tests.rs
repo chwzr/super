@@ -326,6 +326,317 @@ async fn the_model_loads_a_skill_and_its_text_comes_back_into_the_turn() {
     assert!(session.agent_registry().unwrap().list().is_empty());
 }
 
+const MINE: &str =
+    "---\nname: mine\ndisable-model-invocation: true\n---\nOnly for me: $ARGUMENTS\n";
+
+/// The text blocks of the user message `message` of a request.
+fn user_blocks(message: &super_ai::Message) -> Vec<String> {
+    match message {
+        super_ai::Message::User(user) => match &user.content {
+            super_ai::UserContent::Text(text) => vec![text.clone()],
+            super_ai::UserContent::Blocks(blocks) => blocks
+                .iter()
+                .filter_map(|block| match block {
+                    super_ai::ContentBlock::Text { text, .. } => Some(text.clone()),
+                    _ => None,
+                })
+                .collect(),
+        },
+        other => panic!("expected a user message, got {other:?}"),
+    }
+}
+
+fn command(name: &str, args: &str) -> String {
+    format!(
+        "<command-message>{name}</command-message>\n<command-name>/{name}</command-name>\n<command-args>{args}</command-args>"
+    )
+}
+
+/// The stored user messages of the session: what was typed, and whether
+/// the content is something else.
+fn stored_user_messages(session: &AgentSession) -> Vec<(String, bool)> {
+    session
+        .manager
+        .lock()
+        .unwrap()
+        .build_session_context()
+        .messages
+        .iter()
+        .filter_map(|message| match message {
+            AgentMessage::User(user) => {
+                Some((crate::user_text::shown_text(user), user.typed.is_some()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_typed_skill_command_reaches_the_model_as_the_skill_and_clients_as_typed() {
+    let mut fixture = fixture(Vec::new())
+        .with_skill("review", REVIEW)
+        .with_skill("mine", MINE);
+    let review = [
+        command("review", "src/a.rs"),
+        skill_text(
+            "Skill.loaded",
+            "review",
+            Some(&fixture.skill_file("review")),
+            "Review $ARGUMENTS carefully.\n",
+            Some("src/a.rs"),
+        ),
+    ];
+    // The lane of a conversation is its first user text: here the two
+    // blocks the typed command became.
+    let lane = review.join("\n");
+    fixture.answer(vec![(
+        lane.as_str(),
+        vec![
+            Some(text("reviewed")),
+            Some(text("mine too")),
+            Some(text("both")),
+        ],
+    )]);
+    let session = fixture.session.clone();
+
+    // In any host: the session expands what the user's message starts with.
+    session
+        .prompt(vec![AgentMessage::user("/review src/a.rs")])
+        .await;
+    let requests = fixture.seen.of(&lane);
+    assert_eq!(requests.len(), 1);
+    assert_eq!(user_blocks(&requests[0].context.messages[0]), review);
+    // The model did not have to load it: no tool call, one request.
+    assert_eq!(
+        stored_user_messages(&session),
+        [("/review src/a.rs".to_string(), true)]
+    );
+
+    // A skill only the user may start is started by the user typing it.
+    session.prompt(vec![AgentMessage::user("/mine now")]).await;
+    let requests = fixture.seen.of(&lane);
+    let typed = requests[1]
+        .context
+        .messages
+        .iter()
+        .rev()
+        .find(|message| matches!(message, super_ai::Message::User(_)))
+        .unwrap();
+    assert_eq!(
+        user_blocks(typed),
+        [
+            command("mine", "now"),
+            skill_text(
+                "Skill.loaded",
+                "mine",
+                Some(&fixture.skill_file("mine")),
+                "Only for me: $ARGUMENTS\n",
+                Some("now"),
+            ),
+        ]
+    );
+
+    // What the terminal keeps beside its own expansions is what was typed:
+    // the names come from there, the rest from what the model reads.
+    let stored = crate::user_text::stored_user_text(
+        "$review /skill:mine [paste #1 +2 lines]",
+        "$review /skill:mine one\ntwo",
+    );
+    session.prompt(vec![AgentMessage::user(stored)]).await;
+    let requests = fixture.seen.of(&lane);
+    let typed = requests[2]
+        .context
+        .messages
+        .iter()
+        .rev()
+        .find(|message| matches!(message, super_ai::Message::User(_)))
+        .unwrap();
+    let blocks = user_blocks(typed);
+    assert_eq!(blocks.len(), 4);
+    assert_eq!(blocks[0], command("review", "one\ntwo"));
+    assert_eq!(blocks[2], command("mine", "one\ntwo"));
+    assert_eq!(
+        stored_user_messages(&session),
+        [
+            ("/review src/a.rs".to_string(), true),
+            ("/mine now".to_string(), true),
+            ("$review /skill:mine [paste #1 +2 lines]".to_string(), true),
+        ]
+    );
+    // The stored session keeps what was typed beside the blocks.
+    let reopened = SessionManager::open(&fixture.session_file()).unwrap();
+    let first = reopened
+        .build_session_context()
+        .messages
+        .into_iter()
+        .find_map(|message| match message {
+            AgentMessage::User(user) => Some(user),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(first.typed.as_deref(), Some("/review src/a.rs"));
+}
+
+#[tokio::test]
+async fn a_message_that_names_no_skill_or_one_that_cannot_be_read_stays_as_typed() {
+    let fixture = fixture(vec![
+        ("/unknown thing", vec![Some(text("one")), Some(text("two"))]),
+        ("/review src/a.rs", vec![Some(text("three"))]),
+    ])
+    .with_skill("review", REVIEW);
+    let session = fixture.session.clone();
+    session
+        .prompt(vec![AgentMessage::user("/unknown thing")])
+        .await;
+    session
+        .prompt(vec![AgentMessage::user(
+            "a path like src/review is no command",
+        )])
+        .await;
+    assert_eq!(
+        stored_user_messages(&session),
+        [
+            ("/unknown thing".to_string(), false),
+            ("a path like src/review is no command".to_string(), false),
+        ]
+    );
+
+    // The skill's file is gone: the model sees the command as typed.
+    let gone = fixture_with(
+        settings(),
+        vec![("/review src/a.rs", vec![Some(text("three"))])],
+    )
+    .with_skill("review", REVIEW);
+    std::fs::remove_file(gone.skill_file("review")).unwrap();
+    gone.session
+        .prompt(vec![AgentMessage::user("/review src/a.rs")])
+        .await;
+    assert_eq!(gone.seen.count("/review src/a.rs"), 1);
+    assert_eq!(
+        stored_user_messages(&gone.session),
+        [("/review src/a.rs".to_string(), false)]
+    );
+}
+
+#[tokio::test]
+async fn a_queued_skill_command_is_expanded_when_it_is_delivered_and_handed_back_as_typed() {
+    let fixture = fixture(vec![(
+        "main",
+        vec![
+            Some(tool_call("g1", "Gate", json!({}))),
+            Some(text("after the gate")),
+        ],
+    )])
+    .with_skill("review", REVIEW);
+    let session = fixture.session.clone();
+    let turn = tokio::spawn({
+        let session = session.clone();
+        async move { session.prompt(vec![AgentMessage::user("main")]).await }
+    });
+    eventually("the turn waits at the gate", || {
+        fixture.entered.load(Ordering::SeqCst)
+    })
+    .await;
+    // Queued while the turn works: it waits as typed, so taking it back
+    // gives the editor what the user typed.
+    session.queue_steering(AgentMessage::user("/review src/b.rs"));
+    let reclaimed = session.reclaim_queued();
+    assert!(matches!(reclaimed.as_slice(), [AgentMessage::User(user)]
+            if user.typed.is_none() && user.content.as_text() == "/review src/b.rs"));
+    session.queue_steering(AgentMessage::user("/review src/b.rs"));
+    fixture.open.notify_one();
+    turn.await.unwrap();
+
+    let last = fixture.seen.of("main").pop().unwrap();
+    let typed = last
+        .context
+        .messages
+        .iter()
+        .rev()
+        .find(|message| matches!(message, super_ai::Message::User(_)))
+        .unwrap();
+    assert_eq!(user_blocks(typed)[0], command("review", "src/b.rs"));
+    assert_eq!(
+        stored_user_messages(&session),
+        [
+            ("main".to_string(), false),
+            ("/review src/b.rs".to_string(), true),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_basic_mode_expands_a_typed_command_into_its_own_blocks() {
+    let mut basic = settings();
+    basic.mode = Mode::Basic;
+    let expanded =
+        "The user explicitly invoked the following skills. Follow each skill for this turn.";
+    let fixture = fixture_with(basic, Vec::new()).with_skill("review", REVIEW);
+    fixture
+        .session
+        .prompt(vec![AgentMessage::user("/review src/a.rs")])
+        .await;
+    let stored = fixture
+        .session
+        .manager
+        .lock()
+        .unwrap()
+        .build_session_context()
+        .messages;
+    let AgentMessage::User(user) = &stored[0] else {
+        panic!("expected a user message, got {stored:?}");
+    };
+    assert_eq!(user.typed.as_deref(), Some("/review src/a.rs"));
+    let text = user.content.as_text();
+    assert!(text.starts_with(expanded), "{text}");
+    assert!(text.contains("<invoked_skill name=\"review\""));
+    assert!(text.ends_with("<user_request>\nsrc/a.rs\n</user_request>"));
+    assert!(!text.contains("<command-name>"));
+}
+
+#[tokio::test]
+async fn an_agents_task_that_starts_like_a_command_is_not_expanded() {
+    let fixture = fixture(vec![
+        (
+            "main",
+            vec![
+                Some(tool_call(
+                    "a1",
+                    "Agent",
+                    json!({"description": "Try", "prompt": "/mine go", "run_in_background": false}),
+                )),
+                Some(text("done")),
+            ],
+        ),
+        (
+            "/mine go",
+            vec![
+                Some(tool_call("s1", "Skill", json!({"skill": "mine"}))),
+                Some(text("refused")),
+            ],
+        ),
+    ])
+    .with_skill("mine", MINE);
+    fixture
+        .session
+        .prompt(vec![AgentMessage::user("main")])
+        .await;
+    // The agent got its task as the parent wrote it, and the tool refuses
+    // it the skill: the user typed nothing there.
+    let child = fixture.seen.of("/mine go");
+    assert_eq!(child.len(), 2);
+    assert_eq!(
+        user_text(&child[0].context.messages[0]).as_deref(),
+        Some("/mine go")
+    );
+    let refused = last_tool_result(&child[1].context);
+    assert!(refused.is_error);
+    assert_eq!(
+        texts(&refused),
+        ["The skill mine is one the user starts with /mine; it cannot be loaded with Skill."]
+    );
+}
+
 #[tokio::test]
 async fn the_advanced_mode_lists_skills_for_the_tool_and_the_basic_mode_does_not_offer_it() {
     let fixture = fixture(vec![("main", vec![Some(text("one")), Some(text("two"))])])

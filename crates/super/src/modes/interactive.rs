@@ -2145,8 +2145,7 @@ fn handle_session_event(
                 AgentMessage::User(u) => {
                     // Steering/follow-up injections appear mid-run. The
                     // initial prompt cell is pushed by the submitter.
-                    let text = u.content.as_text();
-                    let display = visible_user_text(&text);
+                    let display = super_coding::shown_user_text(u);
                     let already = matches!(app.cells.last(), Some(Cell::User(t)) if *t == display);
                     if !already {
                         app.cells.push(Cell::User(display));
@@ -3660,6 +3659,14 @@ fn slash_invocable_skills(resources: &InteractiveResources) -> Vec<super_coding:
         .collect()
 }
 
+/// Whether the submission is a skill command: it names skills the way the
+/// session expands them (`/name` at its start for a name that is no
+/// command or prompt template of the terminal, `/skill:name`, `$name`).
+/// The answer is the text the session gets, as the model would read it
+/// unexpanded: the session writes the skills into the conversation where
+/// the message arrives, as it does in every other mode, and keeps what the
+/// user typed beside them. A named skill that cannot be read is an error
+/// here, so the user hears of it before anything is sent.
 fn prepare_skill_input(
     submission: &EditorSubmission,
     resources: &InteractiveResources,
@@ -3674,45 +3681,20 @@ fn prepare_skill_input(
     } else {
         slash_invocable_skills(resources)
     };
-    let Some(display_invocation) = super_coding::skills::parse_invocation(display, &skills) else {
+    let Some(invocation) = super_coding::skills::parse_invocation(display, &skills) else {
         return Ok(None);
     };
-    let mut model_invocation =
-        super_coding::skills::parse_invocation(submission.text.trim(), &skills)
-            .context("could not match the visible skill invocation to the submitted input")?;
-    model_invocation.skill_names = display_invocation.skill_names;
-    super_coding::skills::expand_invocation(&model_invocation, &skills).map(Some)
-}
-
-const USER_DISPLAY_PREFIX: &str = "<!-- super-user-display:";
-const USER_DISPLAY_SUFFIX: &str = " -->";
-
-fn stored_user_text(display_text: &str, model_text: &str) -> String {
-    if display_text == model_text {
-        return model_text.to_string();
+    for name in &invocation.skill_names {
+        let skill = skills
+            .iter()
+            .find(|skill| &skill.name == name)
+            .with_context(|| format!("invoked skill `{name}` is not available"))?;
+        super_coding::skills::load(skill)?;
     }
-    use base64::Engine as _;
-    let display = base64::engine::general_purpose::STANDARD_NO_PAD.encode(display_text);
-    format!("{USER_DISPLAY_PREFIX}{display}{USER_DISPLAY_SUFFIX}\n{model_text}")
+    Ok(Some(submission.text.trim().to_string()))
 }
 
-pub(crate) fn visible_user_text(stored_text: &str) -> String {
-    use base64::Engine as _;
-    let Some((header, _)) = stored_text.split_once('\n') else {
-        return stored_text.to_string();
-    };
-    let Some(encoded) = header
-        .strip_prefix(USER_DISPLAY_PREFIX)
-        .and_then(|value| value.strip_suffix(USER_DISPLAY_SUFFIX))
-    else {
-        return stored_text.to_string();
-    };
-    base64::engine::general_purpose::STANDARD_NO_PAD
-        .decode(encoded)
-        .ok()
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .unwrap_or_else(|| stored_text.to_string())
-}
+pub(crate) use super_coding::user_text::{stored_user_text, visible_user_text};
 
 fn queue_user_message(
     session: &Arc<super_coding::AgentSession>,
@@ -4587,7 +4569,7 @@ fn restore_queued_to_editor(app: &mut App, session: &Arc<super_coding::AgentSess
         .reclaim_queued()
         .into_iter()
         .filter_map(|message| match message {
-            AgentMessage::User(user) => Some(visible_user_text(&user.content.as_text())),
+            AgentMessage::User(user) => Some(super_coding::shown_user_text(&user)),
             _ => None,
         })
         .collect::<Vec<_>>()
@@ -4945,10 +4927,7 @@ fn open_tree_picker(app: &mut App, session: &Arc<super_coding::AgentSession>) {
         let label = match entry {
             SessionEntry::Message { message, .. } => match message {
                 AgentMessage::User(u) => {
-                    format!(
-                        "user: {}",
-                        preview(&visible_user_text(&u.content.as_text()))
-                    )
+                    format!("user: {}", preview(&super_coding::shown_user_text(u)))
                 }
                 AgentMessage::Assistant(a) => format!("assistant: {}", preview(&a.text())),
                 AgentMessage::ToolResult(t) => format!("tool: {}", t.tool_name),
@@ -5391,7 +5370,7 @@ fn open_fork_picker(app: &mut App, session: &Arc<super_coding::AgentSession>) {
                 message: AgentMessage::User(user),
                 ..
             } => Some(SelectItem {
-                label: preview(&visible_user_text(&user.content.as_text())),
+                label: preview(&super_coding::shown_user_text(user)),
                 detail: None,
                 value,
             }),
@@ -7213,7 +7192,7 @@ fn handle_picker_key(
             if *key == KeyEvent::ctrl('y') {
                 let text = match &entry {
                     super_coding::SessionEntry::Message { message, .. } => match message {
-                        AgentMessage::User(user) => visible_user_text(&user.content.as_text()),
+                        AgentMessage::User(user) => super_coding::shown_user_text(user),
                         AgentMessage::Assistant(assistant) => assistant.text(),
                         AgentMessage::ToolResult(tool) => tool
                             .content
@@ -7438,7 +7417,7 @@ fn apply_picker_selection(
                 ..
             }) = selected
             {
-                let text = visible_user_text(&user.content.as_text());
+                let text = super_coding::shown_user_text(&user);
                 let fork = session
                     .manager
                     .lock()
@@ -8010,7 +7989,7 @@ fn session_cells(session: &Arc<super_coding::AgentSession>) -> Vec<Cell> {
         if let super_coding::SessionEntry::Message { message, .. } = entry {
             match message {
                 AgentMessage::User(user) => {
-                    cells.push(Cell::User(visible_user_text(&user.content.as_text())))
+                    cells.push(Cell::User(super_coding::shown_user_text(user)))
                 }
                 AgentMessage::Assistant(assistant) => {
                     let thinking: String = assistant
@@ -12431,6 +12410,9 @@ mod tests {
         editor.paste("line one\nline two");
         let submission = editor.take_submission();
 
+        // The terminal says that it is a skill command and hands on the
+        // input with its paste, unexpanded: the session writes the skills
+        // into the conversation.
         let model_text = prepare_skill_input(&submission, &resources)
             .unwrap()
             .expect("skill invocation");
@@ -12440,9 +12422,9 @@ mod tests {
             "$review /tests [Pasted text #1 17 chars]"
         );
         assert!(!submission.display_text.contains("PRIVATE"));
-        assert!(model_text.contains("PRIVATE REVIEW BODY"));
-        assert!(model_text.contains("PRIVATE TEST BODY"));
-        assert!(model_text.ends_with("<user_request>\nline one\nline two\n</user_request>"));
+        assert!(!model_text.contains("PRIVATE"));
+        assert!(model_text.starts_with("$review /tests "));
+        assert!(model_text.contains("line one\nline two"));
 
         let inline = EditorSubmission {
             display_text: "please inspect this $review".into(),
@@ -12451,15 +12433,35 @@ mod tests {
         let inline_model_text = prepare_skill_input(&inline, &resources)
             .unwrap()
             .expect("inline skill invocation");
-        assert!(inline_model_text.contains("PRIVATE REVIEW BODY"));
-        assert!(
-            inline_model_text
-                .ends_with("<user_request>\nplease inspect this $review\n</user_request>")
-        );
+        assert_eq!(inline_model_text, "please inspect this $review");
 
+        // What the session makes of it: the skills for the model, and what
+        // the user saw for every client.
         let stored = stored_user_text(&submission.display_text, &model_text);
         assert_eq!(visible_user_text(&stored), submission.display_text);
-        assert!(stored.contains("PRIVATE REVIEW BODY"));
+        let (display, text) = super_coding::user_text::split_display(&stored);
+        let message = super_coding::skills::typed_command(
+            &display.unwrap(),
+            text,
+            Vec::new(),
+            &resources.skills,
+            true,
+        )
+        .unwrap()
+        .expect("a skill command");
+        assert_eq!(
+            super_coding::shown_user_text(&message),
+            submission.display_text
+        );
+        let for_the_model = message.content.as_text();
+        assert!(for_the_model.contains("PRIVATE REVIEW BODY"));
+        assert!(for_the_model.contains("PRIVATE TEST BODY"));
+        assert!(for_the_model.contains("<command-name>/review</command-name>"));
+        assert!(for_the_model.contains("line one\nline two"));
+
+        // A skill whose file is gone is told before anything is sent.
+        std::fs::remove_file(&resources.skills[1].file_path).unwrap();
+        assert!(prepare_skill_input(&submission, &resources).is_err());
     }
 
     #[test]

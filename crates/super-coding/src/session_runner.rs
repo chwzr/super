@@ -2450,8 +2450,55 @@ impl AgentSession {
         })));
     }
 
+    /// A message a user or a host submitted, as the conversation holds it:
+    /// one that names skills (`/name` at its start, `/skill:name`, `$name`)
+    /// becomes the skills' blocks, with what the user typed kept beside
+    /// them for clients ([`crate::skills::typed_command`]). Every other
+    /// message stays as it is, and so does one whose skill cannot be read:
+    /// the model then sees the command as typed. An agent's session expands
+    /// nothing: its messages come from the agent that started it.
+    fn as_submitted(&self, message: AgentMessage) -> AgentMessage {
+        let AgentMessage::User(user) = &message else {
+            return message;
+        };
+        if self.child || user.typed.is_some() {
+            return message;
+        }
+        let skills = self.agent_resources.lock().unwrap().skills.clone();
+        if skills.is_empty() {
+            return message;
+        }
+        let (text, images) = match &user.content {
+            super_ai::UserContent::Text(text) => (text.clone(), Vec::new()),
+            super_ai::UserContent::Blocks(blocks) => (
+                user.content.as_text(),
+                blocks
+                    .iter()
+                    .filter(|block| matches!(block, super_ai::ContentBlock::Image { .. }))
+                    .cloned()
+                    .collect(),
+            ),
+        };
+        let (display, model_text) = crate::user_text::split_display(&text);
+        let display = display.unwrap_or_else(|| model_text.to_string());
+        match crate::skills::typed_command(
+            &display,
+            model_text,
+            images,
+            &skills,
+            self.mode().is_advanced(),
+        ) {
+            Ok(Some(mut expanded)) => {
+                expanded.timestamp = user.timestamp;
+                AgentMessage::User(expanded)
+            }
+            Ok(None) | Err(_) => message,
+        }
+    }
+
     /// What enters the conversation when `entries` are delivered: each
-    /// entry, and after them what the session has to say with them in system
+    /// entry, a submitted message as [`AgentSession::as_submitted`] makes
+    /// it, and after them what the session has to say with them in system
     /// messages ([`crate::system_messages`]): the lists when the
     /// conversation does not hold them as they are now, and the
     /// confirmation when one of the messages asked for a workflow turn.
@@ -2463,8 +2510,16 @@ impl AgentSession {
         let asks_for_workflow = entries
             .iter()
             .any(|entry| !entry.starts_turn && entry.mode == PromptMode::Workflow);
-        let mut messages: Vec<AgentMessage> =
-            entries.into_iter().map(|entry| entry.message).collect();
+        let mut messages: Vec<AgentMessage> = entries
+            .into_iter()
+            .map(|entry| {
+                if entry.starts_turn {
+                    entry.message
+                } else {
+                    self.as_submitted(entry.message)
+                }
+            })
+            .collect();
         messages.extend(self.due_session_lists());
         if asks_for_workflow
             && self.workflows_enabled()
@@ -3199,9 +3254,9 @@ impl AgentSession {
     }
 
     /// Run `prompts` once this caller holds the `running` flag. They enter
-    /// the conversation as [`AgentSession::delivered`] makes them: followed
-    /// by what the session says with them in system messages. `announce`
-    /// delivers them through
+    /// the conversation as [`AgentSession::delivered`] makes them: a typed
+    /// skill command as the skill's blocks, followed by what the session
+    /// says with them in system messages. `announce` delivers them through
     /// the loop's message events, which records them and shows them to
     /// clients: entries the session queued itself. A prompt the caller
     /// submitted is recorded here and shown by the caller.

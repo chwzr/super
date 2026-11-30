@@ -968,9 +968,25 @@ fn replay_history(
     for message in messages {
         match message {
             AgentMessage::User(user) => {
-                let blocks = match &user.content {
-                    UserContent::Text(text) => vec![SuperContentBlock::text(text)],
-                    UserContent::Blocks(blocks) => blocks.clone(),
+                let blocks = match (&user.typed, &user.content) {
+                    // What the user typed, where the content is what the
+                    // session made of it, and the images that came with it.
+                    (Some(typed), content) => {
+                        let mut blocks = vec![SuperContentBlock::text(typed)];
+                        if let UserContent::Blocks(stored) = content {
+                            blocks.extend(
+                                stored
+                                    .iter()
+                                    .filter(|block| {
+                                        matches!(block, SuperContentBlock::Image { .. })
+                                    })
+                                    .cloned(),
+                            );
+                        }
+                        blocks
+                    }
+                    (None, UserContent::Text(text)) => vec![SuperContentBlock::text(text)],
+                    (None, UserContent::Blocks(blocks)) => blocks.clone(),
                 };
                 for block in &blocks {
                     if let Some(content) = output_content(block) {

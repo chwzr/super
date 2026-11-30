@@ -38,6 +38,7 @@ pub mod tasks;
 mod tool_interface_tests;
 pub mod tools;
 pub mod trust;
+pub mod user_text;
 pub mod wakeup;
 #[cfg(test)]
 mod wakeup_tests;
@@ -61,5 +62,6 @@ pub use tasks::{
     BackgroundTasks, TaskHandle, TaskInfo, TaskKind, TaskOutcome, TaskSpec, TaskStatus,
     TaskStopError, TaskUsage,
 };
+pub use user_text::shown_text as shown_user_text;
 pub use wakeup::{WakeupInfo, Wakeups};
 pub use worktree::EnteredWorktree;

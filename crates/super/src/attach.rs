@@ -856,7 +856,11 @@ fn message_text(message: &Value) -> String {
         _ => String::new(),
     };
     if message["role"] == "user" {
-        crate::modes::interactive::visible_user_text(&text)
+        // What the user typed, where the content is what was made of it.
+        match message["typed"].as_str() {
+            Some(typed) => typed.to_string(),
+            None => crate::modes::interactive::visible_user_text(&text),
+        }
     } else {
         text
     }
@@ -1159,6 +1163,15 @@ mod tests {
         assert_eq!(
             message_text(&json!({"role": "user", "content": "hi"})),
             "hi"
+        );
+        // A typed skill command is shown as typed, not as the skill.
+        assert_eq!(
+            message_text(&json!({
+                "role": "user",
+                "content": [{"type": "text", "text": "the skill's text"}],
+                "typed": "/review src",
+            })),
+            "/review src"
         );
         assert_eq!(shorten("abcdef", 3), "abc…");
         assert_eq!(short_id("a1b2c3d4-e5f6"), "a1b2c3d4");

@@ -578,7 +578,7 @@ fn first_user_message(entries: &[SessionEntry]) -> Option<String> {
             message: AgentMessage::User(user),
             ..
         } => {
-            let text = user.content.as_text();
+            let text = super_coding::shown_user_text(user);
             let text = text.trim();
             (!text.is_empty()).then(|| text.chars().take(200).collect::<String>())
         }

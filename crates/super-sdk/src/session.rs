@@ -1732,7 +1732,7 @@ impl Session {
                             ..
                         } => Some(json!({
                             "entryId": base.id,
-                            "text": user.content.as_text(),
+                            "text": super_coding::shown_user_text(user),
                         })),
                         _ => None,
                     })
@@ -1764,7 +1764,7 @@ impl Session {
         let mut body = String::new();
         for message in self.messages() {
             let (role, text) = match message {
-                AgentMessage::User(user) => ("user", user.content.as_text()),
+                AgentMessage::User(user) => ("user", super_coding::shown_user_text(&user)),
                 AgentMessage::Assistant(assistant) => ("assistant", assistant.text()),
                 AgentMessage::ToolResult(result) => (
                     "tool",

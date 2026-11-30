@@ -469,13 +469,19 @@ impl SessionManager {
                 && v["type"] == "message"
                 && v["message"]["role"] == "user"
             {
+                // What the user typed, where the content is what the
+                // session made of it.
                 let content = &v["message"]["content"];
-                let text = content.as_str().map(String::from).or_else(|| {
-                    content
-                        .as_array()
-                        .and_then(|a| a.iter().find(|b| b["type"] == "text"))
-                        .and_then(|b| b["text"].as_str().map(String::from))
-                });
+                let text = v["message"]["typed"]
+                    .as_str()
+                    .or_else(|| content.as_str())
+                    .map(String::from)
+                    .or_else(|| {
+                        content
+                            .as_array()
+                            .and_then(|a| a.iter().find(|b| b["type"] == "text"))
+                            .and_then(|b| b["text"].as_str().map(String::from))
+                    });
                 first_message = text.map(|t| t.chars().take(120).collect());
             }
         }
@@ -1617,6 +1623,53 @@ mod tests {
             .unwrap();
         assert!(path.exists());
         assert_eq!(SessionManager::list(&cwd, &sessions).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_listing_shows_the_first_message_as_the_user_typed_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().join("project");
+        let sessions = dir.path().join("sessions");
+        let mut manager = SessionManager::create(&cwd, Some(sessions.clone())).unwrap();
+        // A typed skill command: the skill for the model, and what was
+        // typed beside it.
+        manager
+            .append_message(AgentMessage::User(super_ai::UserMessage {
+                content: super_ai::UserContent::Blocks(vec![super_ai::ContentBlock::text(
+                    "the skill's text",
+                )]),
+                typed: Some("/review src".into()),
+                timestamp: 1,
+            }))
+            .unwrap();
+        manager
+            .append_message(AgentMessage::system("session_lists", "the lists"))
+            .unwrap();
+        let listed = SessionManager::list(&cwd, &sessions).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].first_message.as_deref(), Some("/review src"));
+
+        // The context's messages are read without copying them, the ones a
+        // compaction kept included.
+        let roles = |manager: &SessionManager| -> Vec<&'static str> {
+            manager
+                .context_messages()
+                .into_iter()
+                .map(AgentMessage::role)
+                .collect()
+        };
+        assert_eq!(roles(&manager), ["user", "system"]);
+        manager
+            .append_compaction(
+                "summary".into(),
+                10,
+                vec![AgentMessage::user("kept")],
+                None,
+                None,
+            )
+            .unwrap();
+        manager.append_message(AgentMessage::user("next")).unwrap();
+        assert_eq!(roles(&manager), ["user", "user"]);
     }
 
     #[test]

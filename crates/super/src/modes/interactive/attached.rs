@@ -272,7 +272,7 @@ pub(super) fn transcript_cells(session: &Arc<super_coding::AgentSession>) -> Vec
         match entry {
             super_coding::SessionEntry::Message { message, .. } => match message {
                 AgentMessage::User(user) => {
-                    cells.push(Cell::User(visible_user_text(&user.content.as_text())))
+                    cells.push(Cell::User(super_coding::shown_user_text(user)))
                 }
                 AgentMessage::Assistant(assistant) => {
                     let thinking: String = assistant
