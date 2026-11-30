@@ -17,6 +17,12 @@ use super::variables::Variables;
 /// The tokens between the statements of a line, a list and a pipeline.
 const SEPARATORS: [&str; 7] = ["&&", "||", "|", ";", "&", "|&", "\n"];
 
+/// How deep nested commands may stand inside one another. The walk goes
+/// down several calls for each of them, so a line that nests them without
+/// end could use up the stack. No line a person or an agent writes comes
+/// near this depth; a deeper one is refused.
+const MAX_NESTING: usize = 8;
+
 /// The walk over one line: what it collects, and what it counts on the way.
 pub(crate) struct Walk<'source> {
     pub(crate) source: &'source str,
@@ -46,6 +52,8 @@ pub(crate) struct Walk<'source> {
     pub(crate) background_seen: bool,
     /// The line read `$!` before it had sent anything to the background.
     pub(crate) reads_unset_job_id: bool,
+    /// How many nested commands the walk is inside of.
+    nesting: usize,
 }
 
 /// Walks the tree of `source` from its root. `home` is the user's home
@@ -86,6 +94,7 @@ impl<'source> Walk<'source> {
             uses_assigned_value: false,
             background_seen: false,
             reads_unset_job_id: false,
+            nesting: 0,
         }
     }
 
@@ -170,6 +179,9 @@ impl<'source> Walk<'source> {
         {
             return Err(Refused);
         }
+        if self.nesting == MAX_NESTING {
+            return Err(Refused);
+        }
         // Between backticks the shell takes a backslash out in front of
         // `$`, a backtick and a backslash before it reads the command. The
         // tree shows the text as written, so what it gives as a word the
@@ -180,6 +192,7 @@ impl<'source> Walk<'source> {
         let mut inside = variables.clone();
         let first = self.commands.len();
         let mut holds_a_statement = false;
+        self.nesting += 1;
         for part in parts {
             // The grammar gives the `;` and the `&` between two statements
             // as tokens here. They count as the text between statements.
@@ -189,6 +202,7 @@ impl<'source> Walk<'source> {
             holds_a_statement |= part.kind() != "comment";
             self.statement(part, &mut inside, false)?;
         }
+        self.nesting -= 1;
         if holds_a_statement && self.commands.len() == first {
             self.commands
                 .push(Command::stand_in(self.text(node).trim_start()));

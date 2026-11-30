@@ -299,6 +299,30 @@ mod tests {
     }
 
     #[test]
+    fn nested_commands_are_followed_eight_deep_and_no_deeper() {
+        let nested = |depth: usize| {
+            format!(
+                "{}id{}",
+                "echo \"ab$(".repeat(depth),
+                " 2>&1)\"".repeat(depth)
+            )
+        };
+        let lines = [nested(1), nested(8), nested(9), nested(60)];
+        let checked = std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(move || {
+                lines
+                    .iter()
+                    .map(|line| read_only(line))
+                    .collect::<Vec<bool>>()
+            })
+            .expect("a thread starts")
+            .join()
+            .expect("the check ends without using up the stack");
+        assert_eq!(checked, [true, true, false, false]);
+    }
+
+    #[test]
     fn the_home_folder_stands_for_a_variable_the_scan_of_the_line_cannot_see() {
         assert!(read_only("echo \"xy`echo $HOME`\""));
         assert!(!read_only("echo \"xy$(echo $HOME)\""));
