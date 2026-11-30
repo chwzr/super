@@ -13,9 +13,16 @@ const GREP_FAMILY: [&str; 4] = ["grep", "egrep", "fgrep", "rg"];
 
 /// Whether the text of one command passes the list of its command.
 pub(crate) fn pass(text: &str) -> bool {
-    let Some(words) = words::of_text(text) else {
+    let Some(mut words) = words::of_text(text) else {
         return false;
     };
+    // SUPER's own rule: git may be told the folder to work in.
+    if words.first().is_some_and(|name| name == "git") {
+        match rules::git::without_folders(&words) {
+            Some(behind) => words = behind,
+            None => return false,
+        }
+    }
     let Some(entry) = tables().entry_for(&words) else {
         return false;
     };
@@ -212,6 +219,29 @@ mod tests {
     fn an_option_before_a_git_subcommand_fits_no_key() {
         assert!(pass("git status --short"));
         assert!(!pass("git --no-pager status"));
+    }
+
+    #[test]
+    fn git_may_be_told_its_folder_before_the_subcommand() {
+        assert!(pass("git -C sub status --short"));
+        assert!(pass("git -C . log --oneline -3"));
+        assert!(pass("git -C sub -C 'deeper one' log"));
+        // The subcommand is still looked up, and its options are checked.
+        assert!(!pass("git -C sub push"));
+        assert!(!pass("git -C sub log --output=out.txt"));
+        // No other option passes in front of the subcommand, nor between
+        // two folders.
+        assert!(!pass("git -C sub --no-pager log"));
+        assert!(!pass("git --no-pager -C sub log"));
+        assert!(!pass("git -c core.pager=less -C sub log"));
+        assert!(!pass("git -Csub log"));
+        // A `-C` needs its folder, and a subcommand after it.
+        assert!(!pass("git -C"));
+        assert!(!pass("git -C sub"));
+        assert!(!pass("git -C status"));
+        // A folder the shell would put together when the line runs.
+        assert!(!pass(r#"git -C "ab$(echo x)" status"#));
+        assert!(!pass("git -C sub{a,b} status"));
     }
 
     #[test]

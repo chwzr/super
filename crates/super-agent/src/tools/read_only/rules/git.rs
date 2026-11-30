@@ -12,6 +12,36 @@ const BUILT_IN_FORMATS: [&str; 7] = [
     "oneline", "short", "medium", "full", "fuller", "email", "raw",
 ];
 
+/// The words of a git command without the folders it is told to work in:
+/// every `-C <folder>` directly after `git` is taken out, so that the
+/// subcommand is looked up as if git ran in that folder. Nothing comes back
+/// when a `-C` has no folder after it. No other option may stand in front
+/// of the subcommand, so `git --no-pager log` keeps its words and fits no
+/// entry.
+pub(crate) fn without_folders(words: &[String]) -> Option<Vec<String>> {
+    let mut rest = words.get(1..).unwrap_or_default();
+    while let [option, after @ ..] = rest {
+        if option != "-C" {
+            break;
+        }
+        let (folder, after) = after.split_first()?;
+        if !folder_is_written_out(folder) {
+            return None;
+        }
+        rest = after;
+    }
+    Some(words.iter().take(1).chain(rest).cloned().collect())
+}
+
+/// A folder for `-C` is one word the shell takes as written: it holds
+/// nothing that is only known when the line runs and nothing the shell
+/// expands into several words.
+fn folder_is_written_out(folder: &str) -> bool {
+    !holds_placeholder(folder)
+        && !folder.contains('$')
+        && !(folder.contains('{') && (folder.contains(',') || folder.contains("..")))
+}
+
 /// The format check: no placeholder that makes git verify a signature,
 /// which runs a program, and a format that is written out.
 pub(crate) fn format_passes(arguments: &[String]) -> bool {
@@ -207,6 +237,29 @@ mod tests {
 
     fn list(words: &str) -> Vec<String> {
         words.split_whitespace().map(str::to_string).collect()
+    }
+
+    #[test]
+    fn the_folders_git_is_told_to_work_in_are_taken_out() {
+        let behind = |words: &str| without_folders(&list(words));
+        assert_eq!(behind("git -C sub status"), Some(list("git status")));
+        assert_eq!(behind("git -C a -C b log -3"), Some(list("git log -3")));
+        assert_eq!(behind("git status -C sub"), Some(list("git status -C sub")));
+        assert_eq!(
+            behind("git --no-pager -C sub log"),
+            Some(list("git --no-pager -C sub log"))
+        );
+        assert_eq!(behind("git -C"), None);
+        assert_eq!(behind("git -C sub -C"), None);
+        let unknown = vec![
+            "git".to_string(),
+            "-C".to_string(),
+            format!("ab{TRACKED_UNKNOWN}"),
+            "status".to_string(),
+        ];
+        assert_eq!(without_folders(&unknown), None);
+        assert_eq!(behind("git -C $QZX status"), None);
+        assert_eq!(behind("git -C a{b,c} status"), None);
     }
 
     #[test]

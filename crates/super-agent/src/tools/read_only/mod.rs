@@ -445,6 +445,25 @@ mod tests {
     }
 
     #[test]
+    fn git_in_another_folder_is_read_only() {
+        assert!(read_only("git -C sub status"));
+        assert!(read_only("false && git -C . log --oneline -3"));
+        assert!(read_only("cd sub && git log --oneline -3"));
+        assert_eq!(
+            answer("git --no-pager log"),
+            ReadOnly::No(NotReadOnly {
+                part: Some("git --no-pager log".to_string()),
+                commands: 1,
+            })
+        );
+        // The folder is a word like any other: a pattern and another
+        // user's home folder do not pass.
+        assert!(!read_only("git -C * status"));
+        assert!(!read_only("git -C ~qzx status"));
+        assert!(!read_only("git -C \"ab$(pwd)\" status"));
+    }
+
+    #[test]
     fn a_group_is_not_read_only() {
         let group = |line: &str| {
             let tree = tree::parse(line).expect("the line parses");

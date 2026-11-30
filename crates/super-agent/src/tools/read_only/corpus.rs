@@ -8,11 +8,6 @@ use serde::Deserialize;
 use super::{SESSION_NAMES, check};
 use crate::tools::shell::ShellKind;
 
-/// How many lines of the corpus may still get another answer. Every stage
-/// of the build lowers this to what it reached; the last one brings it to
-/// zero.
-const MAY_DIFFER: usize = 5;
-
 #[derive(Deserialize)]
 struct Line {
     command: String,
@@ -45,6 +40,8 @@ fn environment() -> HashSet<String> {
     .collect()
 }
 
+/// Every line of the corpus gets the answer that was recorded for it. A
+/// line that does not is printed with its command.
 #[test]
 fn the_corpus_gets_the_recorded_answers() {
     let lines = lines();
@@ -52,26 +49,24 @@ fn the_corpus_gets_the_recorded_answers() {
     let names = environment();
     let home = Path::new("/Users/tester");
     let mut differing = Vec::new();
-    for line in &lines {
+    for (number, line) in lines.iter().enumerate() {
         let answer = check(&line.command, ShellKind::Posix, &names, home).is_read_only();
         if answer != line.read_only {
-            differing.push(line);
+            differing.push(format!(
+                "line {}: recorded {}, answered {answer}: {:?} ({})",
+                number + 1,
+                line.read_only,
+                line.command,
+                line.probes.as_deref().unwrap_or("no note")
+            ));
         }
     }
-    for line in &differing {
-        println!(
-            "recorded {}, answered {}: {:?} ({})",
-            line.read_only,
-            !line.read_only,
-            line.command,
-            line.probes.as_deref().unwrap_or("no note")
-        );
-    }
-    println!("{} of {} lines differ", differing.len(), lines.len());
     assert!(
-        differing.len() <= MAY_DIFFER,
-        "{} lines differ, {MAY_DIFFER} may",
-        differing.len()
+        differing.is_empty(),
+        "{} of {} lines differ:\n{}",
+        differing.len(),
+        lines.len(),
+        differing.join("\n")
     );
 }
 
