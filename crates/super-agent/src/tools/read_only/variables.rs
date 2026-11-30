@@ -208,6 +208,11 @@ impl Variables {
         self.values.remove(name);
     }
 
+    /// How many names the line has set so far.
+    pub(crate) fn len(&self) -> usize {
+        self.values.len()
+    }
+
     /// The names the line has set so far.
     pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
         self.values.keys().map(String::as_str)

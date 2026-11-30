@@ -20,15 +20,16 @@ impl Walk<'_> {
     ) -> Result<(), Refused> {
         let parts = children(node);
         // What a command with a redirect assigns is not trusted afterwards.
-        let before = parts
-            .iter()
-            .any(|part| {
-                matches!(
-                    part.kind(),
-                    "file_redirect" | "herestring_redirect" | "heredoc_redirect"
-                )
-            })
-            .then(|| variables.clone());
+        let before = if parts.iter().any(|part| {
+            matches!(
+                part.kind(),
+                "file_redirect" | "herestring_redirect" | "heredoc_redirect"
+            )
+        }) {
+            Some(self.copy(variables)?)
+        } else {
+            None
+        };
         let expansions = (self.expansions, self.bodies_as_text);
         let doubts = self.quote_scan_doubts;
         let after_another = !self.commands.is_empty();
@@ -53,6 +54,9 @@ impl Walk<'_> {
                         .iter()
                         .map(|setting| setting.name.as_str())
                         .collect();
+                    // Each earlier name is looked for in this setting, a
+                    // short look that many of them make long.
+                    self.spend(earlier.len() / 16)?;
                     if !earlier.is_empty() && self.reads_one_of(part, &earlier) {
                         return Err(Refused);
                     }

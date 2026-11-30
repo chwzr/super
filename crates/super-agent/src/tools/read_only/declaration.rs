@@ -41,7 +41,7 @@ impl Walk<'_> {
     ) -> Result<(), Refused> {
         let before = self.commands.len();
         let can_fail = holds_arithmetic(node);
-        let lookup = variables.clone();
+        let lookup = self.copy(variables)?;
         let doubts = self.quote_scan_doubts;
         let mut argv: Vec<String> = Vec::new();
         let mut appends = false;

@@ -7,6 +7,7 @@
 //! is what a later pass of the loop sees. Where the two passes do not come
 //! to the same result, the line is marked.
 
+use std::cell::Cell;
 use std::collections::HashSet;
 
 use tree_sitter::Node;
@@ -23,6 +24,25 @@ use super::variables::Variables;
 /// end could use up the stack. No line a person or an agent writes comes
 /// near this depth; a deeper one is refused.
 const MAX_NESTING: usize = 8;
+
+/// How much work the walk does on one line before it gives up, in steps.
+/// A statement walked costs [`STATEMENT`] steps, a word read [`WORD`], and
+/// every variable copied, compared or looked through one.
+///
+/// A line that is walked once from end to end stays far below this, however
+/// long it is. What costs more is work that multiplies: loops inside
+/// loops, each walked ahead before it is walked, and many variables copied
+/// for every branch of many. Such a line is refused when the steps are
+/// used up, so no line keeps the check busy.
+pub(crate) const MAX_STEPS: usize = 300_000;
+
+/// The steps of one statement.
+const STATEMENT: usize = 8;
+
+/// The steps of one word, with one more for every [`TEXT_PER_STEP`] bytes
+/// of its text.
+const WORD: usize = 2;
+const TEXT_PER_STEP: usize = 32;
 
 /// The walk over one line: what it collects, and what it counts on the way.
 pub(crate) struct Walk<'source> {
@@ -67,6 +87,8 @@ pub(crate) struct Walk<'source> {
     pub(crate) statements_inside: usize,
     /// How many nested commands the walk is inside of.
     nesting: usize,
+    /// The steps of work done so far, over both passes of a line.
+    steps: Cell<usize>,
 }
 
 /// Follows the line `source` from the root of its tree: the tests on the
@@ -80,22 +102,34 @@ pub(crate) fn walk(root: Node<'_>, source: &str, home: &str) -> Walked {
     let has_loop = any_node(root, &|node| {
         matches!(node.kind(), "for_statement" | "while_statement")
     });
-    let mut analysis = pass(root, source, home, has_loop, false)?;
+    let mut steps = 0;
+    let mut analysis = pass(root, source, home, has_loop, false, &mut steps)?;
     if has_loop {
         // What a later pass of a loop sees. Where that is not what the
         // first pass saw, or cannot be followed, the line is marked.
-        let later = pass(root, source, home, has_loop, true);
+        let later = pass(root, source, home, has_loop, true, &mut steps);
         analysis.later_loop_passes_differ = later.ok().as_ref() != Some(&analysis);
     }
     Ok(analysis)
 }
 
 /// One pass over the tree, and the checks on the commands it collected.
-fn pass(root: Node<'_>, source: &str, home: &str, has_loop: bool, later_pass: bool) -> Walked {
+/// `steps` is the work done on the line so far; the pass adds its own.
+fn pass(
+    root: Node<'_>,
+    source: &str,
+    home: &str,
+    has_loop: bool,
+    later_pass: bool,
+    steps: &mut usize,
+) -> Walked {
     let mut walk = Walk::new(source, home);
     walk.later_pass = later_pass;
+    walk.steps.set(*steps);
     let mut variables = Variables::default();
-    walk.statement(root, &mut variables, true)?;
+    let walked = walk.statement(root, &mut variables, true);
+    *steps = walk.steps.get();
+    walked?;
     shapes::collected(&walk.commands, has_loop)?;
     let analysis = Analysis {
         commands: walk.commands,
@@ -130,7 +164,37 @@ impl<'source> Walk<'source> {
             dry_walk_of: None,
             statements_inside: 0,
             nesting: 0,
+            steps: Cell::new(0),
         }
+    }
+
+    /// Counts `steps` of work without asking whether any are left. For
+    /// work that cannot stop halfway; the next [`Walk::spend`] refuses.
+    pub(crate) fn count(&self, steps: usize) {
+        self.steps.set(self.steps.get().saturating_add(steps));
+    }
+
+    /// Counts `steps` of work. Refused once the steps of a line are used
+    /// up.
+    pub(crate) fn spend(&self, steps: usize) -> Result<(), Refused> {
+        self.count(steps);
+        if self.steps.get() > MAX_STEPS {
+            return Err(Refused);
+        }
+        Ok(())
+    }
+
+    /// A copy of `variables` for a part of the line that works on its own:
+    /// a branch, a body, a stage of a pipeline, a nested command. Costs a
+    /// step for each variable.
+    pub(crate) fn copy(&self, variables: &Variables) -> Result<Variables, Refused> {
+        self.spend(1 + variables.len())?;
+        Ok(variables.clone())
+    }
+
+    /// The steps of reading the word at `node`.
+    pub(crate) fn spend_on_word(&self, node: Node<'_>) -> Result<(), Refused> {
+        self.spend(WORD + node.byte_range().len() / TEXT_PER_STEP)
     }
 
     /// The part of the line that `node` covers.
@@ -147,6 +211,7 @@ impl<'source> Walk<'source> {
         variables: &mut Variables,
         and_chain: bool,
     ) -> Result<(), Refused> {
+        self.spend(STATEMENT)?;
         match node.kind() {
             "command" => {
                 self.command(node, variables)?;
@@ -196,7 +261,7 @@ impl<'source> Walk<'source> {
         if self.nesting == MAX_NESTING {
             return Err(Refused);
         }
-        let mut inside = variables.clone();
+        let mut inside = self.copy(variables)?;
         let first = self.commands.len();
         let mut holds_a_statement = false;
         self.nesting += 1;
@@ -260,6 +325,24 @@ pub(crate) mod testing {
             reads_unset_job_id: walk.reads_unset_job_id,
             ..Analysis::default()
         })
+    }
+
+    impl Walk<'_> {
+        /// The steps of work counted so far.
+        pub(crate) fn steps_counted(&self) -> usize {
+            self.steps.get()
+        }
+    }
+
+    /// The steps of work the two passes over `line` count, whether or not
+    /// they follow it to its end.
+    pub(crate) fn steps(line: &str) -> usize {
+        let tree = tree::parse(line).expect("the line parses");
+        let mut steps = 0;
+        for later_pass in [false, true] {
+            let _ = pass(tree.root_node(), line, HOME, true, later_pass, &mut steps);
+        }
+        steps
     }
 
     pub(crate) fn commands(line: &str) -> Vec<Command> {
@@ -344,6 +427,41 @@ mod tests {
         // A second pass that cannot be followed marks the line.
         let six = walked(&nested(6)).expect("the first pass follows the line");
         assert!(six.later_loop_passes_differ);
+    }
+
+    #[test]
+    fn the_steps_of_a_line_are_counted_and_run_out() {
+        // The line, its one command and two words, on each of two passes.
+        assert_eq!(testing::steps("ls -la"), 2 * (2 * STATEMENT + 2 * WORD));
+        assert_eq!(
+            testing::steps(&format!("ls {}", "a".repeat(10 * TEXT_PER_STEP))),
+            2 * (2 * STATEMENT + 2 * WORD + 10)
+        );
+        let walk = Walk::new("ls", testing::HOME);
+        assert_eq!(walk.spend(MAX_STEPS), Ok(()));
+        assert_eq!(walk.spend(1), Err(Refused));
+        assert_eq!(walk.spend(0), Err(Refused));
+    }
+
+    #[test]
+    fn a_copy_of_the_variables_costs_a_step_for_each() {
+        let mut variables = Variables::default();
+        for name in ["a", "b", "c"] {
+            variables.set(name, "1");
+        }
+        let walk = Walk::new("ls", testing::HOME);
+        assert_eq!(walk.copy(&variables), Ok(variables.clone()));
+        assert_eq!(walk.steps_counted(), 4);
+        walk.count(MAX_STEPS);
+        assert_eq!(walk.copy(&variables), Err(Refused));
+    }
+
+    #[test]
+    fn work_that_cannot_stop_halfway_is_counted_and_refused_afterwards() {
+        let walk = Walk::new("ls", testing::HOME);
+        walk.count(MAX_STEPS + 5);
+        assert_eq!(walk.steps_counted(), MAX_STEPS + 5);
+        assert_eq!(walk.spend(0), Err(Refused));
     }
 
     #[test]

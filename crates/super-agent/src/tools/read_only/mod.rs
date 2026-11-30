@@ -622,6 +622,58 @@ mod tests {
     }
 
     #[test]
+    fn a_long_line_that_is_walked_once_is_followed_to_its_end() {
+        let lines = [
+            "ls;".repeat(3_333),
+            vec!["ls"; 3_333].join("|"),
+            format!("echo {}", "a ".repeat(4_990)),
+            "for f in 1;do ls;done;".repeat(454),
+            format!("{}ls", "TZ=b ".repeat(1_990)),
+        ];
+        for line in lines {
+            assert!(read_only(&line), "{}", &line[..40]);
+            assert!(walk::testing::steps(&line) < walk::MAX_STEPS);
+        }
+    }
+
+    #[test]
+    fn a_line_whose_work_multiplies_is_not_read_only() {
+        // Each loop is walked ahead before it is walked, so the body of
+        // five loops inside one another is walked thirty-two times.
+        let mut loops = String::new();
+        for index in 0..5 {
+            loops.push_str(&format!("for v{index} in 1;do "));
+        }
+        loops.push_str(&"ls;".repeat(3_200));
+        loops.push_str("ls");
+        loops.push_str(&";done".repeat(5));
+        assert!(!read_only(&loops));
+        // Every list with `||` copies the variables the line has set.
+        let assignments: String = (0..700).map(|index| format!("a{index}=1;")).collect();
+        let lists = format!("{assignments}{}ls", "ls||ls;".repeat(700));
+        assert_eq!(
+            answer(&lists),
+            ReadOnly::No(NotReadOnly {
+                part: None,
+                commands: 0,
+            })
+        );
+        // The walk stops when the steps are used up, not at the end of
+        // the line.
+        for line in [&loops, &lists] {
+            assert!(line.len() <= MAX_LENGTH);
+            let steps = walk::testing::steps(line);
+            assert!(
+                (walk::MAX_STEPS..walk::MAX_STEPS + walk::MAX_STEPS / 10).contains(&steps),
+                "{steps}"
+            );
+        }
+        // The same statements without what multiplies them pass.
+        assert!(read_only(&format!("{}ls", "ls;".repeat(3_200))));
+        assert!(read_only(&format!("{assignments}ls||ls")));
+    }
+
+    #[test]
     fn a_group_is_not_read_only() {
         let group = |line: &str| {
             let tree = tree::parse(line).expect("the line parses");

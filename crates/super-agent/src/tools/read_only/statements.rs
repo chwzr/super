@@ -137,7 +137,10 @@ impl Walk<'_> {
         let parts = children(node);
         let pipeline = node.kind() == "pipeline";
         let passes_on = and_chain && passes_the_chain_on(node.kind(), &parts);
+        // Each copy of the variables costs a step for each of them.
+        let copy = 1 + variables.len();
         let mut seen = Seen::at_the_start(pipeline, &parts, variables);
+        self.spend(copy * usize::from(seen.entry.is_some() || seen.current.is_some()))?;
         let first = self.commands.len();
         let mut follows_a_statement = false;
         for part in parts {
@@ -152,9 +155,15 @@ impl Walk<'_> {
             }
             match kind {
                 "&&" | ";" => {}
-                "||" => seen.branch_off(variables, self.dry_walks == 0),
+                "||" => {
+                    // The names are noted, copied, compared, and marked
+                    // when the list goes on.
+                    self.spend(4 * copy)?;
+                    seen.branch_off(variables, self.dry_walks == 0);
+                }
                 "|" | "|&" | "&" => {
                     self.background_seen |= kind == "&";
+                    self.spend(copy)?;
                     seen.start_over(variables);
                 }
                 _ => {
@@ -223,7 +232,7 @@ impl Walk<'_> {
         variables: &Variables,
     ) -> Result<(), Refused> {
         let first = self.commands.len();
-        let mut inner = variables.clone();
+        let mut inner = self.copy(variables)?;
         let mut holds_a_statement = false;
         self.inside(|walk| {
             for part in children(node) {

@@ -54,8 +54,8 @@ impl Walk<'_> {
         }
         variables.remove(variable);
         self.names.push(variable.to_string());
-        let mut inner = variables.clone();
-        self.may_set(body, &mut inner);
+        let mut inner = self.copy(variables)?;
+        self.may_set(body, &mut inner)?;
         for name in &changed {
             inner.mark_unknown(name);
         }
@@ -90,8 +90,8 @@ impl Walk<'_> {
         if node.kind() == "while_statement" {
             let changed = self.dry_walk(node, variables)?;
             let names: HashSet<String> = variables.names().map(str::to_string).collect();
-            let mut snapshot = variables.clone();
-            self.may_set(node, variables);
+            let mut snapshot = self.copy(variables)?;
+            self.may_set(node, variables)?;
             for name in &changed {
                 variables.mark_unknown(name);
                 snapshot.mark_unknown(name);
@@ -105,13 +105,13 @@ impl Walk<'_> {
                 "if" | "fi" | "else" | "elif" | "while" | "until" | ";" => {}
                 "then" => in_condition = false,
                 "do_group" => {
-                    let mut inner = variables.clone();
-                    self.may_set(part, &mut inner);
+                    let mut inner = self.copy(variables)?;
+                    self.may_set(part, &mut inner)?;
                     self.inside(|walk| walk.group(part, &mut inner))?;
                     variables.merge_back(&inner);
                 }
                 "elif_clause" | "else_clause" => {
-                    let mut inner = variables.clone();
+                    let mut inner = self.copy(variables)?;
                     self.inside(|walk| {
                         for piece in children(part) {
                             if !matches!(piece.kind(), "elif" | "else" | "then" | ";") {
@@ -124,7 +124,7 @@ impl Walk<'_> {
                 }
                 _ if in_condition => self.condition(part, variables, snapshot)?,
                 _ => {
-                    let mut inner = variables.clone();
+                    let mut inner = self.copy(variables)?;
                     self.inside(|walk| walk.statement(part, &mut inner, false))?;
                     variables.merge_back(&inner);
                 }
@@ -153,7 +153,7 @@ impl Walk<'_> {
         variables: &mut Variables,
         before: Option<&Variables>,
     ) -> Result<(), Refused> {
-        let mut inner = variables.clone();
+        let mut inner = self.copy(variables)?;
         let first = self.commands.len();
         self.inside(|walk| walk.statement(node, &mut inner, false))?;
         let old_of = |name: &str, variables: &Variables| -> Option<String> {

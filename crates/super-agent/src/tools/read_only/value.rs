@@ -24,6 +24,7 @@ impl Walk<'_> {
         node: Node<'_>,
         variables: &Variables,
     ) -> Result<String, Refused> {
+        self.spend_on_word(node)?;
         let text = self.text(node);
         match node.kind() {
             "word" => plain_word(text),
@@ -439,19 +440,7 @@ pub(crate) fn holds_brace_expansion(text: &str) -> bool {
 /// Whether `text` holds a `{` with `\}` after it and no `{` between, or a
 /// `{` with `\{` after it and no `}` between.
 pub(crate) fn holds_escaped_brace(text: &str) -> bool {
-    let characters: Vec<char> = text.chars().collect();
-    characters.iter().enumerate().any(|(open, &character)| {
-        character == '{' && {
-            let rest = &characters[open + 1..];
-            let before = |stop: char, escaped: char| {
-                rest.iter()
-                    .take_while(|&&next| next != stop)
-                    .zip(rest.iter().skip(1))
-                    .any(|(&slash, &next)| slash == '\\' && next == escaped)
-            };
-            before('{', '}') || before('}', '{')
-        }
-    })
+    regex!(r"\{[^{]*\\\}|\{[^}]*\\\{").is_match(text)
 }
 
 /// Whether `text` holds one of `marks` that no backslash escapes: it

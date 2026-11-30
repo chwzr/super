@@ -261,23 +261,23 @@ impl<'source> Walk<'source> {
         // The variables the targets are read with.
         let targets;
         match body {
-            None => targets = variables.clone(),
+            None => targets = self.copy(variables)?,
             Some(body) => {
                 let sides = children(body);
                 if body.kind() == "list" && sides.len() == 3 && sides[1].kind() == "&&" {
                     // The grammar hangs the redirect on the whole
                     // `a && b`, but it belongs to `b`.
                     self.statement(sides[0], variables, and_chain)?;
-                    targets = variables.clone();
+                    targets = self.copy(variables)?;
                     self.statement(sides[2], variables, and_chain)?;
                     variables.doubt_what_changed_since(&targets);
                 } else if matches!(body.kind(), "list" | "pipeline" | "redirected_statement") {
                     self.statement(body, variables, and_chain)?;
-                    targets = variables.clone();
+                    targets = self.copy(variables)?;
                 } else {
                     // What a command with a redirect assigns is not
                     // trusted afterwards.
-                    targets = variables.clone();
+                    targets = self.copy(variables)?;
                     self.statement(body, variables, and_chain)?;
                     variables.doubt_what_changed_since(&targets);
                 }

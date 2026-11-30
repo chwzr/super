@@ -58,7 +58,16 @@ impl Walk<'_> {
     /// does not reach the shell, and neither does what the stages of a
     /// pipeline before the last set, nor a statement sent to the
     /// background.
-    pub(crate) fn may_set(&self, node: Node<'_>, variables: &mut Variables) {
+    pub(crate) fn may_set(&self, node: Node<'_>, variables: &mut Variables) -> Result<(), Refused> {
+        self.looks_for_what_may_be_set(node, variables);
+        // Looking through the piece cost a step for each node, and for
+        // each variable where all of them were put in doubt.
+        self.spend(0)
+    }
+
+    /// The search of [`Walk::may_set`] through `node` and what is below it.
+    fn looks_for_what_may_be_set(&self, node: Node<'_>, variables: &mut Variables) {
+        self.count(1);
         let parts = children(node);
         match node.kind() {
             "function_definition"
@@ -71,7 +80,7 @@ impl Walk<'_> {
                     .rev()
                     .find(|part| !matches!(part.kind(), "|" | "|&"))
                 {
-                    self.may_set(*last, variables);
+                    self.looks_for_what_may_be_set(*last, variables);
                 }
                 return;
             }
@@ -79,7 +88,7 @@ impl Walk<'_> {
                 for (index, part) in parts.iter().enumerate() {
                     let in_background = parts.get(index + 1).is_some_and(|next| next.kind() == "&");
                     if !in_background {
-                        self.may_set(*part, variables);
+                        self.looks_for_what_may_be_set(*part, variables);
                     }
                 }
                 return;
@@ -124,14 +133,14 @@ impl Walk<'_> {
                         .is_some_and(|(at, _)| text[..at].contains('$'))
                     {
                         // The name itself is only known when the line runs.
-                        mark_all(variables);
+                        self.mark_all(variables);
                     }
                 }
             }
             _ => {}
         }
         for part in parts {
-            self.may_set(part, variables);
+            self.looks_for_what_may_be_set(part, variables);
         }
     }
 
@@ -253,7 +262,7 @@ impl Walk<'_> {
         });
         for part in parts {
             if part.kind() != "variable_assignment" || keeps {
-                self.may_set(part, variables);
+                self.looks_for_what_may_be_set(part, variables);
             }
         }
     }
@@ -271,14 +280,23 @@ impl Walk<'_> {
                 "variable_name" => variables.mark_unknown(&text.replace('\\', "")),
                 "word" if text.starts_with('-') => {
                     if !regex!(r"^-(?:-|[fvn]*)$").is_match(text) {
-                        mark_all(variables);
+                        self.mark_all(variables);
                     }
                 }
                 "word" if is_name(text.strip_prefix('\\').unwrap_or(text)) => {
                     variables.mark_unknown(text.strip_prefix('\\').unwrap_or(text));
                 }
-                _ => mark_all(variables),
+                _ => self.mark_all(variables),
             }
+        }
+    }
+
+    /// Every variable of the line may have changed.
+    fn mark_all(&self, variables: &mut Variables) {
+        self.count(variables.len());
+        let names: Vec<String> = variables.names().map(str::to_string).collect();
+        for name in names {
+            variables.mark_unknown(&name);
         }
     }
 
@@ -300,6 +318,7 @@ impl Walk<'_> {
         if self.dry_walks == MAX_DRY_WALKS {
             return Err(Refused);
         }
+        let mut ahead = self.copy(variables)?;
         // The walk ahead leaves nothing behind: its commands and names are
         // taken off again, and the flag it may set is put back.
         let commands = self.commands.len();
@@ -307,7 +326,6 @@ impl Walk<'_> {
         let uses_assigned_value = self.uses_assigned_value;
         let outer = self.dry_walk_of.replace(node.id());
         self.dry_walks += 1;
-        let mut ahead = variables.clone();
         let walked = self.statement(node, &mut ahead, false);
         self.dry_walks -= 1;
         self.dry_walk_of = outer;
@@ -323,14 +341,6 @@ impl Walk<'_> {
             .collect();
         changed.sort();
         Ok(changed)
-    }
-}
-
-/// Every variable of the line may have changed.
-fn mark_all(variables: &mut Variables) {
-    let names: Vec<String> = variables.names().map(str::to_string).collect();
-    for name in names {
-        variables.mark_unknown(&name);
     }
 }
 
@@ -394,7 +404,9 @@ mod tests {
         for (name, value) in set {
             variables.set(name, *value);
         }
-        Walk::new(line, HOME).may_set(parsed.root_node(), &mut variables);
+        Walk::new(line, HOME)
+            .may_set(parsed.root_node(), &mut variables)
+            .expect("the steps of a line are not used up");
         variables
     }
 
@@ -519,6 +531,28 @@ mod tests {
         assert!(walk.names.is_empty());
         assert_eq!(walk.dry_walks, 0);
         assert_eq!(walk.dry_walk_of, None);
+    }
+
+    #[test]
+    fn looking_for_what_a_piece_may_set_costs_steps() {
+        let line = "a=1; b=2; unset -x; read c";
+        let parsed = tree::parse(line).expect("the line parses");
+        let walk = Walk::new(line, HOME);
+        let mut variables = Variables::default();
+        assert_eq!(walk.may_set(parsed.root_node(), &mut variables), Ok(()));
+        // A step for each node, and one for each variable where an
+        // `unset` the walk cannot read puts them all in doubt.
+        let search = walk.steps_counted();
+        assert!(search > 20, "{search}");
+        assert_eq!(walk.may_set(parsed.root_node(), &mut variables), Ok(()));
+        assert_eq!(walk.steps_counted(), 2 * search + 2);
+        // A line that has used up its steps is refused once the search is
+        // over.
+        walk.count(super::super::walk::MAX_STEPS);
+        assert_eq!(
+            walk.may_set(parsed.root_node(), &mut variables),
+            Err(Refused)
+        );
     }
 
     #[test]
