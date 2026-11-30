@@ -18,7 +18,7 @@ const MAX_SPLICED: usize = 65_536;
 
 /// Names the shell changes by itself. What the line assigned to one of
 /// them says nothing about its value later on.
-const SHELL_CHANGES: [&str; 57] = [
+pub(crate) const SHELL_CHANGES: [&str; 57] = [
     "_",
     "RANDOM",
     "SECONDS",
@@ -79,7 +79,7 @@ const SHELL_CHANGES: [&str; 57] = [
 ];
 
 /// Names taken as set by the environment of every shell.
-const ENVIRONMENT_SETS: [&str; 20] = [
+pub(crate) const ENVIRONMENT_SETS: [&str; 20] = [
     "HOME",
     "PWD",
     "OLDPWD",
@@ -201,6 +201,11 @@ impl Variables {
     /// Sets `name` to `value`.
     pub(crate) fn set(&mut self, name: &str, value: impl Into<String>) {
         self.values.insert(name.to_string(), value.into());
+    }
+
+    /// Takes `name` out of the map, as if the line had never set it.
+    pub(crate) fn remove(&mut self, name: &str) {
+        self.values.remove(name);
     }
 
     /// The names the line has set so far.
@@ -869,6 +874,16 @@ mod tests {
         // doubt stays in doubt.
         assert_eq!(outer.get("new"), None);
         assert_eq!(outer.get("doubted"), Some(UNCERTAIN));
+    }
+
+    #[test]
+    fn a_name_taken_out_is_as_if_the_line_had_never_set_it() {
+        let mut variables = map(&[("x", "1"), ("y", "2")]);
+        variables.remove("x");
+        assert_eq!(variables.get("x"), None);
+        let mut names: Vec<&str> = variables.names().collect();
+        names.sort_unstable();
+        assert_eq!(names, ["y"]);
     }
 
     #[test]

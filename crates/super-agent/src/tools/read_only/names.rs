@@ -1,7 +1,7 @@
 //! Names of variables the shell treats in a way of its own, and the tests
 //! on the form of a name.
 
-use super::variables::NUMBER_VARIABLES;
+use super::variables::{ENVIRONMENT_SETS, NUMBER_VARIABLES, SHELL_CHANGES};
 
 /// Names that change what the shell loads or runs, compared in lower case.
 const CHANGES_LOADING: [&str; 38] = [
@@ -83,6 +83,18 @@ pub(crate) fn steers_execution(name: &str) -> bool {
         || NUMBER_VARIABLES.contains(&name)
 }
 
+/// Whether a `for` loop may not use `name` as its variable: the loop would
+/// assign to it on every pass without any of the checks an assignment
+/// gets.
+pub(crate) fn refused_as_loop_variable(name: &str) -> bool {
+    matches!(name, "PS4" | "IFS" | "BASH_ARGV0")
+        || SHELL_OWNED.contains(&name)
+        || changes_loading(name)
+        || NUMBER_VARIABLES.contains(&name)
+        || ENVIRONMENT_SETS.contains(&name)
+        || SHELL_CHANGES.contains(&name)
+}
+
 /// The name of a function as the shells take it after an option for
 /// functions: a letter or `_`, then letters, digits, `_`, `.`, `:` and `-`.
 pub(crate) fn is_function_name(name: &str) -> bool {
@@ -113,6 +125,18 @@ mod tests {
         assert!(steers_execution("MANPATH"));
         assert!(!steers_execution("PWD"));
         assert!(!steers_execution("ZZQ"));
+    }
+
+    #[test]
+    fn a_loop_variable_must_be_a_name_the_shell_leaves_alone() {
+        assert!(!refused_as_loop_variable("f"));
+        assert!(!refused_as_loop_variable("TERM"));
+        for name in [
+            "IFS", "PS4", "LINENO", "_", "REPLY", "MANPATH", "PATH", "HOME", "PWD", "UID", "PS1",
+            "FUNCNAME",
+        ] {
+            assert!(refused_as_loop_variable(name), "{name}");
+        }
     }
 
     #[test]

@@ -620,7 +620,7 @@ mod tests {
         assert_eq!(value(r#""a$b""#), Err(Refused));
         assert_eq!(value(r#""${a}""#), Err(Refused));
         assert_eq!(value(r#""ab$(echo $QZX)""#), Err(Refused));
-        assert_eq!(value(r#""ab$(for f in a; do ls; done)""#), Err(Refused));
+        assert_eq!(value(r#""ab$(case a in a) ls;; esac)""#), Err(Refused));
     }
 
     #[test]

@@ -25,9 +25,11 @@ macro_rules! regex {
 }
 
 mod brackets;
+mod branches;
 mod builder;
 mod command;
 mod declaration;
+mod loops;
 mod names;
 mod options;
 mod raw;
@@ -326,6 +328,60 @@ mod tests {
             .join()
             .expect("the check ends without using up the stack");
         assert_eq!(checked, [true, true, false, false]);
+    }
+
+    #[test]
+    fn loops_and_branches_are_followed_to_their_limits_and_no_deeper() {
+        let ifs = |depth: usize, inner: &str| {
+            format!(
+                "{}{inner}{}",
+                "if true; then ".repeat(depth),
+                "; fi".repeat(depth)
+            )
+        };
+        let loops = |depth: usize, inner: &str| {
+            let mut line = String::new();
+            for index in 0..depth {
+                line.push_str(&format!("for v{index} in 1; do "));
+            }
+            line.push_str(inner);
+            line.push_str(&"; done".repeat(depth));
+            line
+        };
+        let nested = format!("{}id{}", "echo \"ab$(".repeat(8), " 2>&1)\"".repeat(8));
+        let lines = [
+            // The deepest lines the walk follows.
+            ifs(32, &nested),
+            loops(5, &ifs(27, &nested)),
+            // One level more of each.
+            ifs(33, "ls"),
+            loops(6, "ls"),
+            // And without end.
+            ifs(1500, "ls"),
+            loops(600, "ls"),
+            format!(
+                "{}ls{}",
+                "while true; do ".repeat(1200),
+                "; done".repeat(1200)
+            ),
+            format!("[[ {} -f a ]]", "! ".repeat(4000)),
+            format!("[[ {} -f a {} ]]", "( ".repeat(2400), " )".repeat(2400)),
+        ];
+        let checked = std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(move || {
+                lines
+                    .iter()
+                    .map(|line| read_only(line))
+                    .collect::<Vec<bool>>()
+            })
+            .expect("a thread starts")
+            .join()
+            .expect("the check ends without using up the stack");
+        assert_eq!(
+            checked,
+            [true, true, false, false, false, false, false, false, false]
+        );
     }
 
     #[test]

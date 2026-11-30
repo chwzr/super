@@ -1,10 +1,10 @@
 //! The walk over the tree of a line. It collects every single command and
 //! refuses every shape it cannot follow.
 //!
-//! It follows plain commands, tests in brackets, declarations, assignments
-//! and negations, joined by `;`, `&&`, `||`, a pipe and a line break or
-//! grouped in parentheses, and the commands nested in their words. A loop
-//! and an `if` are refused so far.
+//! A line with a loop is walked twice. The first pass takes the loop as if
+//! its body ran once. The second finds out, before it walks a loop, which
+//! variables the loop changes, and walks the loop with those unknown: that
+//! is what a later pass of the loop sees.
 
 use std::collections::HashSet;
 
@@ -55,9 +55,13 @@ pub(crate) struct Walk<'source> {
     pub(crate) reads_unset_job_id: bool,
     /// The names the line set to nothing or took away with `unset`.
     pub(crate) set_or_unset: HashSet<String>,
-    /// How many loops are being walked ahead to find the variables they
-    /// change. No loop is followed yet, so it stays at zero.
+    /// This is the second pass over a line with a loop.
+    pub(crate) later_pass: bool,
+    /// How many loops are being walked ahead, one inside the other, to
+    /// find the variables they change.
     pub(crate) dry_walks: usize,
+    /// The loop that is being walked ahead.
+    pub(crate) dry_walk_of: Option<usize>,
     /// How many loops, branches, groups and negations the walk is inside
     /// of.
     pub(crate) statements_inside: usize,
@@ -77,7 +81,23 @@ pub(crate) fn walk(root: Node<'_>, source: &str, home: &str) -> Walked {
     let has_loop = any_node(root, &|node| {
         matches!(node.kind(), "for_statement" | "while_statement")
     });
+    let mut analysis = pass(root, source, home, has_loop, false)?;
+    if has_loop {
+        // What a later pass of a loop sees. A line the walk cannot follow
+        // there is refused, and commands that come out differently are
+        // noted.
+        let later = pass(root, source, home, has_loop, true)?;
+        analysis.later_loop_passes_differ = analysis.commands != later.commands;
+        analysis.uses_assigned_value |= later.uses_assigned_value;
+        analysis.reads_unset_job_id |= later.reads_unset_job_id;
+    }
+    Ok(analysis)
+}
+
+/// One pass over the tree, and the checks on the commands it collected.
+fn pass(root: Node<'_>, source: &str, home: &str, has_loop: bool, later_pass: bool) -> Walked {
     let mut walk = Walk::new(source, home);
+    walk.later_pass = later_pass;
     let mut variables = Variables::default();
     walk.statement(root, &mut variables, true)?;
     shapes::collected(&walk.commands, has_loop)?;
@@ -107,7 +127,9 @@ impl<'source> Walk<'source> {
             background_seen: false,
             reads_unset_job_id: false,
             set_or_unset: HashSet::new(),
+            later_pass: false,
             dry_walks: 0,
+            dry_walk_of: None,
             statements_inside: 0,
             nesting: 0,
         }
@@ -141,10 +163,12 @@ impl<'source> Walk<'source> {
             "negated_command" => self.negated(node, variables),
             "declaration_command" => self.declaration(node, variables),
             "variable_assignment" => self.assignment_statement(node, variables),
+            "for_statement" => self.for_loop(node, variables),
+            "if_statement" | "while_statement" => self.conditional(node, variables),
             "subshell" => self.subshell(node, variables),
             "test_command" => self.test(node, variables),
             "unset_command" => self.unset(node, variables),
-            // A loop, an `if`, a `case`, a function, a group in braces,
+            // A `case`, a function, a group in braces, a counting loop,
             // several assignments in a row, and whatever else the grammar
             // knows.
             _ => Err(Refused),
@@ -291,6 +315,9 @@ mod tests {
     #[test]
     fn each_kind_of_statement_the_walk_knows_is_followed() {
         for line in [
+            "for f in a b; do ls; done",
+            "if true; then ls; fi",
+            "while true; do ls; done",
             "(ls)",
             "! ls",
             "X=1",
@@ -300,6 +327,29 @@ mod tests {
         ] {
             assert!(walked(line).is_ok(), "{line}");
         }
+    }
+
+    #[test]
+    fn a_line_with_a_loop_is_walked_twice() {
+        let found = walked("ls; for f in a b; do id; done").expect("the walk follows the line");
+        assert!(found.has_loop);
+        assert!(!found.later_loop_passes_differ);
+        assert_eq!(found.commands.len(), 2);
+        assert!(
+            !walked("ls; id")
+                .expect("the walk follows the line")
+                .has_loop
+        );
+        // The second pass looks ahead through each loop, five deep at most.
+        let nested = |depth: usize| {
+            format!(
+                "{}ls{}",
+                "while true; do ".repeat(depth),
+                "; done".repeat(depth)
+            )
+        };
+        assert!(walked(&nested(5)).is_ok());
+        assert_eq!(walked(&nested(6)), Err(Refused));
     }
 
     #[test]
@@ -363,8 +413,9 @@ mod tests {
     #[test]
     fn a_nested_command_the_walk_cannot_follow_is_refused() {
         assert!(walked(r#"echo "ab$(ls)""#).is_ok());
+        assert!(walked(r#"echo "ab$(for f in a; do ls; done)""#).is_ok());
         assert_eq!(
-            walked(r#"echo "ab$(for f in a; do ls; done)""#),
+            walked(r#"echo "ab$(case a in a) ls;; esac)""#),
             Err(Refused)
         );
         assert_eq!(walked(r#"echo "ab$(ls $QZX)""#), Err(Refused));
