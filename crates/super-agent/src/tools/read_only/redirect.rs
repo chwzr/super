@@ -15,6 +15,18 @@ use super::walk::Walk;
 /// The operators of a redirect to or from a file.
 const REDIRECT_OPERATORS: [&str; 9] = [">", ">>", "<", ">&", "<&", ">|", "&>", "&>>", "<<<"];
 
+/// The children a here-document may have.
+const HERE_DOCUMENT_PARTS: [&str; 8] = [
+    "heredoc_start",
+    "heredoc_body",
+    "<<",
+    "<<-",
+    "heredoc_end",
+    "file_descriptor",
+    "file_redirect",
+    "pipeline",
+];
+
 /// The statements a redirect may hang on.
 const BODIES: [&str; 6] = [
     "command",
@@ -24,6 +36,34 @@ const BODIES: [&str; 6] = [
     "declaration_command",
     "unset_command",
 ];
+
+/// The checks on the shape of every redirect of a line, wherever it
+/// stands. They run over the whole tree before any command is collected.
+pub(crate) fn shapes(node: Node<'_>, source: &str) -> Result<(), Refused> {
+    match node.kind() {
+        "file_redirect" => file_redirect_shape(node, source)?,
+        kind @ ("herestring_redirect" | "heredoc_redirect") => {
+            for part in children(node) {
+                // `{name}<<` sets a variable of the shell.
+                if part.kind() == "variable_name" {
+                    return Err(Refused);
+                }
+                // Text after the start of a here-document on its line.
+                if kind == "heredoc_redirect" && !HERE_DOCUMENT_PARTS.contains(&part.kind()) {
+                    return Err(Refused);
+                }
+            }
+        }
+        _ => {}
+    }
+    if sets_a_descriptor_variable(node, source) {
+        return Err(Refused);
+    }
+    for part in children(node) {
+        shapes(part, source)?;
+    }
+    Ok(())
+}
 
 /// The shape of a redirect to or from a file: every byte belongs to a
 /// child, and it has one target only. Bytes the parser dropped and words a
@@ -74,6 +114,38 @@ fn file_redirect_shape(node: Node<'_>, source: &str) -> Result<(), Refused> {
         return Err(Refused);
     }
     Ok(())
+}
+
+/// Whether `node` is `{name}` or `{name[…]}` written in front of a
+/// redirect. The shell then opens a descriptor and stores its number in the
+/// variable, which the tree does not show.
+fn sets_a_descriptor_variable(node: Node<'_>, source: &str) -> bool {
+    let text = tree::text(node, source);
+    if !text.starts_with('{') {
+        return false;
+    }
+    let Some(found) = regex!(r"^\{[\w\x{80}-\x{10FFFF}]+(\[[^\]]*\])?\}$").captures(text) else {
+        return false;
+    };
+    let after = source.get(node.end_byte()..).unwrap_or_default();
+    let mut rest = after;
+    loop {
+        let shorter = rest
+            .strip_prefix([' ', '\t'])
+            .or_else(|| rest.strip_prefix("\\\n"));
+        match shorter {
+            Some(shorter) => rest = shorter,
+            None => break,
+        }
+    }
+    let mut next = rest.chars();
+    let redirects = match next.next() {
+        Some('>' | '<') => next.next() != Some('('),
+        Some('&') => next.next() == Some('>'),
+        _ => false,
+    };
+    let skipped = rest.len() != after.len();
+    redirects && !(skipped && found.get(1).is_some())
 }
 
 impl Walk<'_> {
@@ -363,6 +435,11 @@ mod tests {
     use super::super::walk::testing::{argv, commands, walked, walked_with};
     use super::*;
 
+    fn shapes_pass(line: &str) -> bool {
+        let parsed = tree::parse(line).expect("the line parses");
+        shapes(parsed.root_node(), line).is_ok()
+    }
+
     #[test]
     fn redirects_go_to_the_last_command_of_their_statement() {
         let found = commands("ls | wc 2>/dev/null >&2 < a.txt");
@@ -456,6 +533,35 @@ mod tests {
         assert_eq!(walked("ls >& 'a b'"), Err(Refused));
         assert_eq!(walked("ls >& -1"), Err(Refused));
         assert!(walked("ls >& out.txt").is_ok());
+    }
+
+    #[test]
+    fn a_descriptor_variable_in_front_of_a_redirect_is_refused() {
+        assert!(shapes_pass("true < a.txt"));
+        assert!(shapes_pass("echo {qq}"));
+        assert!(shapes_pass("echo {qq} a > out.txt"));
+        assert!(!shapes_pass("true {qq}< a.txt"));
+        assert!(!shapes_pass("true {qq}>&1"));
+        assert!(!shapes_pass("true {qq}&> out.txt"));
+        assert!(!shapes_pass("true {qq} > out.txt"));
+        assert!(!shapes_pass("true {qq[1]}> out.txt"));
+        assert!(shapes_pass("true {qq[1]} > out.txt"));
+        assert!(shapes_pass("cat {qq}<(ls)"));
+        assert_eq!(walked("true {qq}< a.txt"), Err(Refused));
+    }
+
+    #[test]
+    fn a_redirect_that_closes_and_goes_on_is_refused() {
+        assert!(!shapes_pass("ls >&-x"));
+        assert!(!shapes_pass("ls >&-1"));
+        assert!(!shapes_pass("echo \"ab$(ls > a b)\""));
+    }
+
+    #[test]
+    fn text_after_the_start_of_a_here_document_is_refused() {
+        assert!(shapes_pass("cat <<'EOF'\nx\nEOF"));
+        assert!(!shapes_pass("cat <<'EOF' && ls\nx\nEOF"));
+        assert!(!shapes_pass("cat <<'EOF' arg\nx\nEOF"));
     }
 
     #[test]

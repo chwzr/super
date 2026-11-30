@@ -10,6 +10,7 @@ use tree_sitter::Node;
 
 use super::raw;
 use super::record::{Analysis, Command, Refused, Walked};
+use super::redirect;
 use super::tree::{self, any_node, children};
 use super::variables::Variables;
 
@@ -53,6 +54,7 @@ pub(crate) fn walk(root: Node<'_>, source: &str, home: &str) -> Walked {
     if raw::refused(source) || root.has_error() {
         return Err(Refused);
     }
+    redirect::shapes(root, source)?;
     let mut walk = Walk::new(source, home);
     let mut variables = Variables::default();
     walk.statement(root, &mut variables, true)?;
