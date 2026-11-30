@@ -338,12 +338,37 @@ the advanced mode; see [Mode](#mode).
   fails the calls that would need it, with a sentence that names the
   setting.
 - `SendMessage` reaches a running child at its next step and resumes one that
-  has ended, in the background. A child writes to the agent that started it
-  with `to` set to `main`.
+  has ended, in the background. `to` is the child's id, or its name when its
+  `Agent` call gave it one with `name`. A name is letters, digits,
+  underscores and hyphens, starts with a letter or a digit, has at most 64
+  characters, is not `main` and does not look like an id (`a` and eight
+  lower-case letters or digits, so a word such as `architect` is refused).
+  The `description` of the call says what the child does and is no name. A
+  name several children were given addresses the newest of them; an earlier
+  one is reached by its id. The agent is shown the `name` parameter only
+  while `enableAgentTeams` is on; a call may give a `name` either way.
+- `to` set to `main` writes to the session's main conversation, from any
+  child, also from the child of a child. The message names the id of the
+  child that sent it, and the main agent answers that id while the child
+  runs. A child answers the child that started it by its id in the same
+  way. The `summary` of a call stays with the sender, for whoever watches
+  it: the receiver gets the message only. A summary longer than 200
+  characters is cut to 200.
+- `ListAgents` prints the children the agent started that run, or stopped
+  running in the last 30 seconds: a heading with their number, such as
+  `Subagents (2):`, and a row for each with its name and ref, its id, its
+  type and its status. A child without a name has its id in the name's
+  place. The ref is six hex digits in brackets, and `to` set to a name or
+  an id with its ref after it, such as `worker [3fa9c1]`, reaches exactly
+  the child of that row, also one whose name a newer child was given. A
+  long listing comes in pages of 50, and its last line gives the `cursor`
+  of the next page. A child that has left the listing is still reached by
+  its id or its name, and a message resumes it.
 - Each child's conversation is saved beside its session, in the folder named
   after the session's file, and is no session of its own in `/resume` or the
-  apps. A session you open again knows its children: `ListAgents` lists
-  them and `SendMessage` resumes one where it left off. A child whose folder
+  apps. A session you open again knows its children: `SendMessage` resumes
+  one where it left off, by its id or its name, and `ListAgents` lists it
+  again once it runs. A child whose folder
   is gone since, such as a worktree the session worked in and removed, goes
   on in the session's folder. A child whose type is no longer defined, or
   whose model is no longer in the model list, is not resumed: the message is
@@ -380,8 +405,9 @@ enable subagents, and `--no-tools` keeps them off.
 
 `enableAgentTeams`, off unless you set it in your own settings, chooses
 what the agent is told about `SendMessage` and `ListAgents`. While it is
-off, the agent is told that it reaches the children it started, and
-`SendMessage` has no `notify_when_idle`. While it is on, the agent is told
+off, the agent is told that it reaches the children it started,
+`SendMessage` has no `notify_when_idle`, and `Agent` does not show its
+`name` parameter. While it is on, the agent is told
 of teammates and of messages to other sessions as well, which SUPER does
 not have yet: leave it off. A project's settings cannot change it.
 
@@ -464,7 +490,8 @@ for the skill.
   is not in the list, and `Skill` loads it only in a turn whose prompt holds
   its `/name`.
 - A skill with `context: fork` in its frontmatter runs in an agent of its own
-  instead, named after the skill; `agent` chooses the agent type
+  instead, named after the skill when the skill's name can name an agent
+  (see [Subagents](#subagents)); `agent` chooses the agent type
   (`general-purpose` by default), and `model` and `effort` work as for
   `Agent`. The call waits for the agent's report, or, with `background: true`,
   returns at once with the agent's name and id, and a notice brings the report
@@ -1378,11 +1405,12 @@ In the advanced mode two tools come with `Bash`:
   time limit the notice names the limit and the events delivered, and the
   notice of a socket's close its close code and reason.
 - `TaskStop` stops a background task by its id or its name: a command, a
-  monitor, an agent or a workflow run. A command's, a monitor's and an
-  agent's name is the `description` its call gave it; a name several running
-  tasks share is refused, and the running one is stopped when a task that
-  ended has the same name. It does not touch `/loop` and `/autoresearch`
-  jobs. For an agent it answers once the agent's run has stopped (it waits
+  monitor, an agent or a workflow run. A command's and a monitor's name is
+  the `description` its call gave it. An agent is stopped by the `name` its
+  call gave it, which names the newest agent that was given it, and by its
+  `description` as well. A name or description several running tasks share
+  is refused, and the running one is stopped when a task that ended has the
+  same name. It does not touch `/loop` and `/autoresearch` jobs. For an agent it answers once the agent's run has stopped (it waits
   up to ten seconds), so a `SendMessage` after it in the same answer
   resumes the agent.
 

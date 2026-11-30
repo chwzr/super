@@ -152,8 +152,13 @@ See [Agents](#agents-1) for how an agent's session is stored and sent.
   oldest first, those of an earlier run of the session included: the ones
   it started with the `Agent` tool, the agents of its workflow runs, and the
   child sessions of its `/loop` jobs with an interval and its `/autoresearch`
-  jobs. Each is `{id, path, name, type, status, background, sessionFile,
-  worktree, origin}`: `path` is what the agent commands take, `status` is
+  jobs. Each is `{id, path, name, ref, description, type, status,
+  background, sessionFile, worktree, origin}`: `path` is what the agent
+  commands take, `name` is the name the agent is addressed by and is left
+  out for an agent whose `Agent` call gave it none, `ref` is its short ref
+  among the session's agents (six to twelve hex digits, what `ListAgents`
+  prints after the name), `description` says in a few words what it does
+  (the `description` of its `Agent` call), `status` is
   `running`, `completed`, `failed` or `stopped`, `background` says whether
   its latest run is or was a background task, and `sessionFile` and
   `worktree` (`{path, branch, base, project}`) are there when the agent has
@@ -164,7 +169,9 @@ See [Agents](#agents-1) for how an agent's session is stored and sent.
   session. A workflow's agent has the `type` `workflow` and the name of its
   `label`, else of its task (`wf_<phase>_<n>`); a job's child has the type
   `loop` or `autoresearch` and the name `loop_<job id>` or
-  `autoresearch_<job id>`; its status is that of its latest iteration. With
+  `autoresearch_<job id>`; its status is that of its latest iteration. For
+  both, `description` is the same as `name`. Show an agent by its `name`
+  and, when it has none, by its `description`. With
   `agent`, the agents that agent started.
 - `get_agent_entries` with `agent`, optional `since`: the entries of the
   agent's session, its transcript, as `get_entries` answers for the session
@@ -334,19 +341,30 @@ socket had an error, comes as the same message with `notice: true`; its
 
 A message between agents (`SendMessage`) is a `custom` message with
 `customType: "agent_message"`, queued and delivered the same way. Its
-`details` carry `from` (`main`, or the id of the agent that sent it), `to`,
-`summary` (or `null`) and `message`. The main session gets one when one of
-its agents writes to `main`. Show it as a notice too.
+`details` carry `from` (`main`, or the id of the agent that sent it), `to`
+and `message`. The main session gets one when one of its agents, or an
+agent of one of them, writes to `main`; that agent's id is not among
+`get_agents` of the session when another agent started it. Show it as a
+notice too. The `summary` a call may give is not part of the message: it is
+in the `details` of the `SendMessage` call's result, cut to 200 characters,
+for whoever shows the sender.
 
-An agent in the background (`kind: "agent"`) is a task with the agent's id
-and, while no other running task has it, the agent's name as its `name`, so
-`stop_task` takes either; its notice's `result` is the agent's report and `outputFile` its stored
+An agent in the background (`kind: "agent"`) is a task with the agent's id,
+the `description` of its call as its `description` and, for an agent that
+was given a name, that name as its `name`, so `stop_task` takes any of the
+three. The name passes to the newest agent that was given it: the task of
+an earlier one gets a `task_updated` without `name`. Its notice's `result`
+is the agent's report and `outputFile` its stored
 transcript. A message that resumes an agent that had ended starts a new run
 of the same task id. An `Agent` call's `details` carry the `agent` (`id`,
-`name`, `type`, `status`, `background`, `sessionFile`, and `worktree` while
+`name` when it has one, `ref`, `description`, `type`, `status`,
+`background`, `sessionFile`, and `worktree` while
 it has one) and, for an agent the call waited for, its `usage`; a
-`SendMessage` call's carry `to` and, for an agent, the `agent` and
-`resumed`. The notice of an agent that left changes in its worktree names it
+`SendMessage` call's carry `to`, the `summary` when the call gave one and,
+for an agent of the session, the `agent` and `resumed`. A `ListAgents`
+call's carry `agents`, the page as data (`id`, `name` when it has one,
+`ref`, `description`, `type`, `status`), and `nextCursor` when more follow;
+its text is the listing as the model reads it. The notice of an agent that left changes in its worktree names it
 in `outcome.worktree`.
 
 A `Bash` call with `run_in_background` answers at once; its `details` carry
@@ -439,14 +457,17 @@ reach them, since they run as their workflow or job says:
   `SessionSource::Open` and `Fork` refuse it: "<file> is the session of an
   agent, not a session of its own; open the session that started it." The child's first entries
   are a `custom` entry with `customType: "subagent"` (`agentId`, `taskName`,
+  `agentName` (the name an `Agent` call gave its agent, else `null`),
   `agentType`, `agentTypeSource` (`built-in` or the type's definition file,
   for an agent an `Agent` call started), `origin`, `canonicalPath`, `depth`,
   `toolUseId`, `parentSessionId`, `model`, `thinkingLevel`, `worktree`), and
   every run's end adds one with
   `customType: "agent_run"` (`status`, `background`, `worktree`).
 - **Rebuilt** when the session is loaded again, after a restart or in the
-  daemon: `get_agents` and the model's `ListAgents` list the stored agents,
-  and a message to one resumes it from its transcript. An agent whose run was
+  daemon: `get_agents` lists the stored agents, and a message to one, by
+  its id or its name, resumes it from its transcript. The model's
+  `ListAgents` lists one again once it runs: it lists the agents that run
+  or stopped running in the last 30 seconds. An agent whose run was
   cut off by the end of its process counts as `stopped`.
 - **Sent** to its own S2 streams, nested under its parent's, while the
   session is mirrored for remote control:

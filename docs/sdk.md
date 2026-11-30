@@ -282,14 +282,22 @@ id is the agent's id; its notice's `result` is the agent's report.
 
 In Rust, `AgentSession::agent_registry` returns the session's
 `super_coding::AgentRegistry`, the agents it started, with `list` and `find`
-returning `AgentInfo` (`id`, `name`, `type`, `status`, `background`,
-`sessionFile`, `worktree`, `origin`) and `session_of` an agent's own
-`AgentSession`. The registry also keeps the agents of the session's workflow
+returning `AgentInfo` (`id`, `name`, `ref`, `description`, `type`, `status`,
+`background`, `sessionFile`, `worktree`, `origin`) and `session_of` an
+agent's own `AgentSession`. `name` is `None` for an agent whose `Agent` call
+gave it none; `description` is what the call said it does; `ref`
+(`short_ref` in Rust) is its short ref, six to twelve hex digits. `find` and
+`session_of` take an id, a name, which names the newest agent that was
+given it, or either with a ref after it (`worker [3fa9c1]`).
+`AgentRequest::name` gives an agent its name. The registry also keeps the agents of the session's workflow
 runs and the child sessions of its loop and autoresearch jobs, whose
 `origin` (`super_coding::agents::AgentOrigin`: `Agent`, `Workflow { run_id
 }`, `Job { job_id, job_kind }`) says so; they are stored, rebuilt and
 mirrored like the others, and `list_started` leaves them out, as the
-model's `ListAgents` does.
+model's `ListAgents` and `SendMessage` do. `listed` is what `ListAgents`
+prints: the agents of `list_started` that run or stopped running less than
+`LISTED_AFTER_END` (30 seconds) ago, and `listed_at` the same at a time you
+name.
 `AgentSession::agent_at("a1b2c3d4e/a5f6g7h8i")` reaches an agent's agent by
 the path of ids.
 `AgentSession::agent_types` returns the agent types (`super_coding::AgentType`)

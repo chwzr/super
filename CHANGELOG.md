@@ -99,10 +99,35 @@
   `~/.super/agent/agents/`. `model` takes any model of the catalog and
   `effort` a thinking level the model accepts; a fork ignores both.
   `SendMessage` reaches a running child at its next step, resumes one that
-  has ended, and lets a child write to `main`. At most 20 children of a
+  has ended, and lets a child write to `main`, the session's main
+  conversation, from any depth. At most 20 children of a
   session run at once, and they nest three levels deep. `Esc` stops the
   child the agent waits for and leaves the ones in the background running.
   A message between agents is a `custom` message of type `agent_message`.
+- An agent has a name when its `Agent` call gives it one with `name`:
+  letters, digits, underscores and hyphens, starting with a letter or a
+  digit, at most 64 characters, not `main`, and nothing that looks like an
+  agent's id. `SendMessage` and `TaskStop` take that name; the
+  `description` of the call is no name for `SendMessage` any more. A name
+  several agents were given addresses the newest of them, and the earlier
+  ones are reached by their ids. The agent is shown the parameter only
+  while `enableAgentTeams` is on, and a call may give a `name` either way.
+- `ListAgents` prints its listing as text: a heading with the number of
+  agents, such as `Subagents (2):`, and a row for each with its name and
+  its ref, its id, its type and its status; an agent without a name has
+  its id in the name's place. Every agent has a ref, six hex digits, and
+  `SendMessage` with `to` set to a name or an id with the ref after it,
+  such as `worker [3fa9c1]`, reaches exactly that agent. The last line of a
+  long listing gives the cursor of the next page. An agent leaves the
+  listing 30 seconds after it stopped running; its id and its name still
+  reach it, and a message resumes it. The listing's `details` hold the page
+  as data.
+- A message between agents names the agent that sent it by its id, or
+  `main` for the main conversation. An agent answers the agent that started
+  it by that id, and the main agent answers an agent of one of its agents
+  by its id while that agent runs. The `summary` of a `SendMessage` call is
+  no longer handed to the receiver; it is in the `details` of the call's
+  result, and one longer than 200 characters is cut instead of refused.
 - Three settings for subagents. `subagentModel` names the model of a child
   whose call and type name none, written as for `--model`; unset, a child
   runs on the model of the agent that starts it. The agents of a dynamic
@@ -111,18 +136,22 @@
   told of the type and a call that asks for it is refused.
   `enableAgentTeams`, off by default and read from your own settings only,
   chooses what the agent is told about `SendMessage` and `ListAgents`:
-  while it is off, that it reaches the children it started, and
-  `SendMessage` has no `notify_when_idle`.
+  while it is off, that it reaches the children it started,
+  `SendMessage` has no `notify_when_idle`, and `Agent` does not show its
+  `name` parameter.
 - Rust SDK: `AgentSession::agent_registry`, `agent_types`,
   `offered_agent_types`, `agent_type_list`, `agent_link`,
   `subagent_model`, `fork_agents_enabled`, `agent_teams_enabled` and
   `set_agent_resources`, `super_coding::agents`,
   `super_coding::agent_message` and
   `super_coding::system_prompt::prompt_context` are new.
+  `AgentTool::accepted_parameters` is the schema a call's arguments are
+  checked against, for a tool that takes a parameter it does not show the
+  model; it is `parameters` unless a tool says otherwise.
 - A subagent's session is saved like the session itself, beside it, and a
   session opened again, in the terminal or in the daemon, knows its
-  subagents: `ListAgents` lists them and `SendMessage` resumes one from its
-  transcript. While the session is mirrored to the platform, each subagent
+  subagents: `SendMessage` resumes one from its transcript, by its id or
+  its name. While the session is mirrored to the platform, each subagent
   is mirrored to streams nested under the session's,
   `sessions/<machine>/<session>/agents/<agent>/events`, `entries` and
   `commands`; an agent's commands stream answers reading commands only.
@@ -132,7 +161,8 @@
   child ends; one with changes stays, and the report names its folder and
   branch.
 - RPC: `get_agents` lists a session's subagents, those of earlier runs
-  included, and `get_agent_entries` reads a subagent's transcript.
+  included, and `get_agent_entries` reads a subagent's transcript. An agent
+  has a `name` only when it was given one, a `ref` and a `description`.
 - Daemon: `subscribe_agent` with an agent's path sends the connection that
   agent's events live, at any depth, as `agent_event` lines that carry each
   event as the agent's nested `events` stream does; `unsubscribe_agent` ends
@@ -457,8 +487,9 @@
   that ended while the agent was idle cost three model requests. The steering
   and follow-up modes pace only the messages the user queued.
 - `TaskStop` and `stop_task` stop a background agent, a background skill
-  among them, by its name as well as by its id: the agent's task now has the
-  agent's name while no other running task has it. A workflow run that a
+  among them, by its name as well as by its id: the task of an agent that
+  was given a name has that name, which passes to the newest agent that was
+  given it. A workflow run that a
   `Workflow` call named with `name` is stopped by that name; its task was
   named after the script.
 - `TaskStop` and `stop_task` stop a background command or a monitor by the
@@ -701,8 +732,8 @@
   ended, so a background command's task id could stand under another call.
 - The full-screen terminal shows a waited `Agent` call's report, and the
   report of a skill with `context: fork`, without the block of its id and
-  usage that the model gets, and `ListAgents` as one line per agent (name,
-  id, type, status) in place of its JSON.
+  usage that the model gets. `ListAgents` is shown as the model gets it,
+  since its listing is printed to be read.
 - A terminal that attaches to the daemon while a tool call runs shows the
   call once, from the history, with its output and result under it as they
   come. It showed the call twice, the second time without a file name when
