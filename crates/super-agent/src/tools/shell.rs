@@ -58,7 +58,9 @@ pub fn fish_quote(text: &str) -> String {
 /// the profile changed folder, and with `report_directory` write the folder
 /// the command ends in to that file: a POSIX shell when the command is done
 /// and with an `EXIT` trap for a command that exits, fish with a handler of
-/// its `fish_exit` event. A POSIX shell runs the command with `eval`, so
+/// its `fish_exit` event. On Windows a POSIX shell is Git Bash, which
+/// writes the folder as Windows names it, `C:/work/sub`, with `pwd -W`. A
+/// POSIX shell runs the command with `eval`, so
 /// that a syntax error in it is reported when it runs, with the command's
 /// own line numbers, and so that an `exit` in it reads no logout file: bash
 /// reads `~/.bash_logout` when a login shell runs `exit` itself. On Unix
@@ -153,12 +155,7 @@ pub fn script(
                 if zsh { "builtin cd -q" } else { "command cd" },
                 posix_quote(&folder.to_string_lossy())
             ));
-            let report = report_directory.map(|file| {
-                format!(
-                    "{builtin} pwd -P 2>/dev/null >| {} || :",
-                    posix_quote(&file.to_string_lossy())
-                )
-            });
+            let report = report_directory.map(|file| report_folder(builtin, file, cfg!(windows)));
             if let Some(report) = &report {
                 text.push_str(&format!("trap {} EXIT; ", posix_quote(report)));
             }
@@ -211,6 +208,19 @@ pub fn script(
     };
     command.current_dir(directory);
     command
+}
+
+/// What a POSIX shell runs to write the folder it is in to `file`, without
+/// an error of its own when the folder is gone. `pwd -P` names the folder
+/// without symbolic links. Git Bash on Windows would name it as its own
+/// tools see it, `/c/work/sub`, so there `pwd -W` names it as Windows does,
+/// `C:/work/sub`.
+fn report_folder(builtin: &str, file: &Path, windows: bool) -> String {
+    format!(
+        "{builtin} pwd {} 2>/dev/null >| {} || :",
+        if windows { "-W" } else { "-P" },
+        posix_quote(&file.to_string_lossy())
+    )
 }
 
 /// The result of a command whose shell ended in its profile, before it ran
@@ -651,7 +661,9 @@ mod tests {
                 errors,
             );
             let in_place = cfg!(unix) && shell.ends_with("bash");
-            let report = format!("{builtin} pwd -P 2>/dev/null >| '/tmp/super-cwd-1' || :");
+            // Git Bash on Windows names its folder as Windows does.
+            let pwd = if cfg!(windows) { "pwd -W" } else { "pwd -P" };
+            let report = format!("{builtin} {pwd} 2>/dev/null >| '/tmp/super-cwd-1' || :");
             let body = format!(
                 "{cd} -- {} || exit 1; trap {} EXIT; eval 'set -u'; eval {}\nset -- \"$?\"\n{report}\nexit \"$1\"",
                 r"'/work/it'\''s here'",
@@ -675,6 +687,19 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn the_folder_is_reported_as_the_system_names_it() {
+        let file = Path::new("/tmp/it's here/super-cwd-1");
+        assert_eq!(
+            report_folder("command", file, false),
+            r"command pwd -P 2>/dev/null >| '/tmp/it'\''s here/super-cwd-1' || :"
+        );
+        assert_eq!(
+            report_folder("command", Path::new(r"C:\Temp\super-cwd-1"), true),
+            r"command pwd -W 2>/dev/null >| 'C:\Temp\super-cwd-1' || :"
+        );
     }
 
     /// The script a login shell `shell` gets from `command`, checking how it

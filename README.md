@@ -1290,14 +1290,15 @@ PowerShell or cmd, and works the same way in both modes.
   instead. A shorter sleep runs. Under PowerShell `Start-Sleep` counts as a
   sleep too.
 - In the main session a `cd` carries over to the next command while it stays
-  inside the session folder, with a POSIX shell or fish on macOS and Linux.
+  inside the session folder, with a POSIX shell or fish on macOS and Linux
+  and with Git Bash on Windows.
   Only a command that ends with exit code 0 moves the shell: one that ends
   outside the session folder puts the shell back in it, and after a command
   that failed the shell stays where it was.
   A command that sets its own `EXIT` trap keeps its `cd` too, unless it also
   ends with `exit`. A subagent's commands always start in the session folder, and so does a
-  new or resumed conversation. PowerShell, cmd and Bash on Windows start
-  every command in the session folder. Two commands of one answer run one
+  new or resumed conversation. PowerShell and cmd start every command in
+  the session folder. Two commands of one answer run one
   after the other, so a `cd` in the first reaches the second.
 - Up to 30,000 characters of output come back to the agent. Longer output is
   saved to a file, and the agent gets its path and the first 2,000 bytes.

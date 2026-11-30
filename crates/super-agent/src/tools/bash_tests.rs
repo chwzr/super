@@ -1,6 +1,7 @@
 use super::*;
+use crate::background::ShellDirectory;
 #[cfg(unix)]
-use crate::background::{ShellDirectory, TaskHost};
+use crate::background::TaskHost;
 #[cfg(unix)]
 use std::sync::Mutex;
 
@@ -9,7 +10,6 @@ fn tool() -> BashTool {
 }
 
 /// A Bash tool for `directory` in a session whose `cd` carries over.
-#[cfg(unix)]
 fn main_session_tool(directory: &Path) -> BashTool {
     let mut tool = BashTool::new(directory.to_path_buf());
     tool.session.shell = Some(Arc::new(ShellDirectory::new()));
@@ -21,7 +21,6 @@ async fn run(tool: &BashTool, args: Value) -> anyhow::Result<ToolResult> {
         .await
 }
 
-#[cfg(unix)]
 fn canonical(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap()
 }
@@ -369,6 +368,44 @@ async fn a_failing_commands_cd_does_not_carry_over() {
         pwd(&bash).await,
         root.join("sub/deeper").display().to_string()
     );
+}
+
+/// A `cd` carries over under Bash on every system. On Windows that is Git
+/// Bash, which names the folder it is in as Windows does with `pwd -W`;
+/// the folders are compared as the system names them.
+#[tokio::test]
+async fn a_cd_carries_over_under_bash_on_every_system() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = canonical(directory.path());
+    std::fs::create_dir_all(root.join("sub")).unwrap();
+    let bash = main_session_tool(directory.path());
+    if shell::kind(&bash.shell()) != ShellKind::Posix {
+        eprintln!("no Bash is installed; its cd carry-over is not checked here");
+        return;
+    }
+    let print_folder = if cfg!(windows) { "pwd -W" } else { "pwd -P" };
+    let folder = |text: String| canonical(Path::new(text.trim()));
+
+    run(&bash, json!({"command": "cd sub"})).await.unwrap();
+    let result = run(&bash, json!({"command": print_folder})).await.unwrap();
+    assert_eq!(folder(result.output_text()), root.join("sub"));
+
+    // A command that fails leaves the shell where it was.
+    let result = run(&bash, json!({"command": "cd .. && false"}))
+        .await
+        .unwrap();
+    assert!(result.is_error);
+    let result = run(&bash, json!({"command": print_folder})).await.unwrap();
+    assert_eq!(folder(result.output_text()), root.join("sub"));
+
+    // A command that ends outside the session folder puts the shell back.
+    let result = run(&bash, json!({"command": "cd / && echo left"}))
+        .await
+        .unwrap();
+    let text = result.output_text();
+    assert!(text.starts_with("left\nThe shell is back in"), "{text}");
+    let result = run(&bash, json!({"command": print_folder})).await.unwrap();
+    assert_eq!(folder(result.output_text()), root);
 }
 
 /// A command's own `EXIT` trap does not lose its `cd`, and a command that

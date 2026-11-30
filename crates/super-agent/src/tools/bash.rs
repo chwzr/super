@@ -14,7 +14,9 @@
 //!   carries over to the next command while it stays inside the session
 //!   folder; such a command that ends outside it puts the shell back in the
 //!   session folder, and a command that failed leaves the shell where it
-//!   was. Everywhere else every command starts in the session folder.
+//!   was. This holds for a POSIX shell, on Windows too, where it is Git
+//!   Bash, and for fish on Unix. Everywhere else every command starts in
+//!   the session folder.
 //! - Up to [`MAX_INLINE_CHARS`] characters of output come back with the
 //!   result. Longer output is saved to a file, and the result names the file
 //!   and shows its first [`PREVIEW_BYTES`] bytes.
@@ -32,6 +34,7 @@ use crate::placeholder;
 use crate::tool::{AgentTool, DynTool, ExecutionMode, ToolResult, ToolSession, ToolUpdateSink};
 use crate::tools::arguments;
 use crate::tools::command_rules;
+use crate::tools::path;
 use crate::tools::shell::{self, ShellKind, ShellProcess};
 use crate::tools::truncate::{DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES, truncate_tail};
 use serde_json::{Value, json};
@@ -116,13 +119,19 @@ impl BashTool {
             // in a folder that is gone; the mark says only that it started.
             return false;
         }
-        let ended = PathBuf::from(reported);
+        // Both folders are compared as the system names them: Git Bash
+        // reports `C:/work/sub`, and Windows may know the session folder
+        // by a short or a `\\?\` name.
+        let Ok(ended) = std::fs::canonicalize(reported) else {
+            return false;
+        };
         let root = std::fs::canonicalize(&self.cwd).unwrap_or_else(|_| self.cwd.clone());
         if ended == root {
             shell.reset();
             false
         } else if ended.starts_with(&root) {
-            shell.set(Some(ended));
+            // A shell cannot start in a `\\?\` path.
+            shell.set(Some(path::without_verbatim_prefix(&ended)));
             false
         } else {
             shell.reset();
@@ -149,13 +158,11 @@ impl BashTool {
         on_update: Option<ToolUpdateSink>,
     ) -> anyhow::Result<ToolResult> {
         // Only a shell whose `cd` carries over reports where it ended: a
-        // POSIX shell or fish, on Unix.
-        let carries_over = matches!(
-            shell::kind(&self.shell()),
-            ShellKind::Posix | ShellKind::Fish
-        );
+        // POSIX shell, which on Windows is Git Bash, and fish on Unix.
+        let kind = shell::kind(&self.shell());
+        let carries_over = kind == ShellKind::Posix || (kind == ShellKind::Fish && cfg!(unix));
         let report = match &self.session.shell {
-            Some(_) if cfg!(unix) && carries_over => Some(
+            Some(_) if carries_over => Some(
                 tempfile::Builder::new()
                     .prefix("super-cwd-")
                     .tempfile()

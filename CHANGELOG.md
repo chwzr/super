@@ -336,8 +336,9 @@
   and fish). In the main session the `cd` of a command that ends with exit
   code 0 carries over to the next command while it stays inside the session
   folder, also past a command's own `EXIT` trap, and after a command that
-  failed the shell stays where it was. A command that removes its own
-  folder gets no error about it that it did not print. A command that starts with a sleep of 25 seconds
+  failed the shell stays where it was. On Windows a `cd` carries over
+  under Git Bash too. A command that removes its own folder gets no error
+  about it that it did not print. A command that starts with a sleep of 25 seconds
   or more is refused in the foreground, under PowerShell also one that
   starts with such a `Start-Sleep`. Up to 30,000 characters of output
   come back; longer output is saved to a file, and the agent gets its path
