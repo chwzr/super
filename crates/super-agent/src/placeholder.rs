@@ -734,6 +734,18 @@ Each text frame becomes one notification (multiline frames stay as one event). B
 Prefer this over `command: 'websocat wss://…'` — it avoids the extra process and line-buffering pitfalls. Use bash when you need to transform or filter frames with shell tools before they become events."#,
     ),
     (
+        "Monitor.notice.expired",
+        r#"SUPER_PROMPT_TODO(Monitor.notice.expired)"#,
+    ),
+    (
+        "Monitor.notice.expired_without_events",
+        r#"SUPER_PROMPT_TODO(Monitor.notice.expired_without_events)"#,
+    ),
+    (
+        "Monitor.notice.expired_without_events.stderr",
+        r#"SUPER_PROMPT_TODO(Monitor.notice.expired_without_events.stderr)"#,
+    ),
+    (
         "Monitor.notice.stopped_for_output",
         r#"SUPER_PROMPT_TODO(Monitor.notice.stopped_for_output)"#,
     ),

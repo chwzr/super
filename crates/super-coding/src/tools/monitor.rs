@@ -20,9 +20,9 @@
 //! through the registry (by `TaskStop`, a client, or the session ending)
 //! gets none.
 //!
-//! What the monitor itself says of dropped events is prompt text, a slot
-//! each (`Monitor.notice.*`), with its values filled in by [`fill`]. What
-//! it says while it runs comes as an event
+//! What the monitor itself says is prompt text, a slot each
+//! (`Monitor.notice.*`), with its values filled in by [`fill`]. What it
+//! says while it runs comes as an event
 //! ([`crate::notifications::monitor_notice`]); what it says at its end is
 //! the `<result>` of its last notice.
 
@@ -33,6 +33,7 @@ use anyhow::Context as _;
 use futures::StreamExt as _;
 use serde_json::{Value, json};
 use std::io::Write as _;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
@@ -299,7 +300,8 @@ impl AgentTool for MonitorTool {
                 let stdout = process.child.stdout.take().expect("piped stdout");
                 let profile = shell::ProfileOutput::new(shell::marks_output(shell_path));
                 let handle = tasks.register(spec).map_err(|e| anyhow::anyhow!("{e}"))?;
-                let events = Events::new(&session, &handle, file, description, self.limits);
+                let events =
+                    Events::new(&session, &handle, file, &output, description, self.limits);
                 tokio::spawn(watch_command(
                     process, stdout, profile, command, handle, events, timeout,
                 ));
@@ -311,7 +313,8 @@ impl AgentTool for MonitorTool {
                 };
                 let file = open_output()?;
                 let handle = tasks.register(spec).map_err(|e| anyhow::anyhow!("{e}"))?;
-                let events = Events::new(&session, &handle, file, description, self.limits);
+                let events =
+                    Events::new(&session, &handle, file, &output, description, self.limits);
                 tokio::spawn(watch_socket(socket, handle, events, timeout));
             }
         }
@@ -523,6 +526,10 @@ struct Events {
     description: String,
     /// Where everything the monitor watches is written.
     file: std::fs::File,
+    output: PathBuf,
+    /// The bytes this monitor wrote there: what it watched. A command
+    /// writes its errors there itself, so a longer file holds those too.
+    recorded: u64,
     pending: Vec<String>,
     /// When the pending lines are delivered: [`GROUP_WINDOW`] after the
     /// first of them arrived.
@@ -630,6 +637,7 @@ impl Events {
         session: &Arc<AgentSession>,
         handle: &TaskHandle,
         file: std::fs::File,
+        output: &Path,
         description: &str,
         limits: Limits,
     ) -> Self {
@@ -638,6 +646,8 @@ impl Events {
             task_id: handle.id().to_string(),
             description: description.to_string(),
             file,
+            output: output.to_path_buf(),
+            recorded: 0,
             pending: Vec::new(),
             flush_at: None,
             budget: Budget::new(limits, Instant::now()),
@@ -647,7 +657,9 @@ impl Events {
 
     /// Write output to the output file.
     fn record(&mut self, bytes: &[u8]) {
-        let _ = self.file.write_all(bytes);
+        if self.file.write_all(bytes).is_ok() {
+            self.recorded += bytes.len() as u64;
+        }
     }
 
     fn record_line(&mut self, line: &str) {
@@ -755,13 +767,29 @@ impl Events {
         }
     }
 
-    fn end_at_time_limit(self, handle: TaskHandle, timeout: Duration) {
+    /// End at the time limit `timeout`. The last notice names the limit as
+    /// a duration and the events delivered, or says that there were none;
+    /// then it also says so when the command wrote errors.
+    fn end_at_time_limit(mut self, handle: TaskHandle, timeout: Duration) {
+        if let Err(stop) = self.settle(&handle) {
+            return self.end_for_output(handle, stop);
+        }
         let summary = format!(
             "{} (stopped at its time limit of {} ms)",
             self.description,
             timeout.as_millis()
         );
-        self.end(handle, TaskOutcome::stopped(summary));
+        let wrote_errors = self
+            .file
+            .metadata()
+            .is_ok_and(|file| file.len() > self.recorded);
+        let notice = expiry_notice(
+            timeout,
+            self.delivered,
+            wrote_errors.then_some(self.output.as_path()),
+            &self.description,
+        );
+        handle.finish(TaskOutcome::stopped(summary).with_result(notice));
     }
 
     /// End because events were dropped for too long.
@@ -845,6 +873,69 @@ fn fill(text: &str, needed: &[(&str, &str)], offered: &[(&str, &str)]) -> String
         }
     }
     filled
+}
+
+/// A time limit as a duration: `45s`, `5m`, `1m 30s`. Parts of a second
+/// are left out.
+fn duration_text(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    let parts = [
+        (seconds / 3_600, "h"),
+        (seconds / 60 % 60, "m"),
+        (seconds % 60, "s"),
+    ];
+    let text = parts
+        .iter()
+        .filter(|(amount, _)| *amount > 0)
+        .map(|(amount, unit)| format!("{amount}{unit}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    if text.is_empty() { "0s".into() } else { text }
+}
+
+/// What the last notice of a monitor says that reached its time limit
+/// `timeout` after `delivered` events: the text of `Monitor.notice.expired`
+/// with `duration`, `events` and `s` (the plural's letter), or the text of
+/// `Monitor.notice.expired_without_events` with `duration`. When no event
+/// was delivered and the command wrote errors, which are in `errors_in`,
+/// the sentence of `Monitor.notice.expired_without_events.stderr` comes
+/// along, with that file as `output_file`: in place of `{stderr}` with a
+/// space after it, or after the text.
+pub(crate) fn expiry_notice(
+    timeout: Duration,
+    delivered: u64,
+    errors_in: Option<&Path>,
+    description: &str,
+) -> String {
+    let duration = duration_text(timeout);
+    if delivered > 0 {
+        return fill(
+            &placeholder::prompt_todo("Monitor.notice.expired"),
+            &[("duration", &duration), ("events", &delivered.to_string())],
+            &[("s", plural(delivered)), ("description", description)],
+        );
+    }
+    let mut text = placeholder::prompt_todo("Monitor.notice.expired_without_events");
+    let sentence = errors_in.map(|file| {
+        fill(
+            &placeholder::prompt_todo("Monitor.notice.expired_without_events.stderr"),
+            &[],
+            &[("output_file", &file.display().to_string())],
+        )
+    });
+    let stderr = match sentence {
+        Some(sentence) if text.contains("{stderr}") => format!("{sentence} "),
+        Some(sentence) => {
+            text.push_str(" {stderr}");
+            sentence
+        }
+        None => String::new(),
+    };
+    fill(
+        &text,
+        &[("duration", &duration)],
+        &[("stderr", &stderr), ("description", description)],
+    )
 }
 
 /// The text of one event and what was left out of it.
@@ -1125,6 +1216,25 @@ mod tests {
         assert_eq!(fill("", &[], &[]), "");
     }
 
+    #[test]
+    fn a_time_limit_is_named_as_a_duration() {
+        for (ms, text) in [
+            (1_000, "1s"),
+            (2_500, "2s"),
+            (45_000, "45s"),
+            (60_000, "1m"),
+            (61_000, "1m 1s"),
+            (90_000, "1m 30s"),
+            (300_000, "5m"),
+            (600_000, "10m"),
+            (3_600_000, "1h"),
+            (3_723_000, "1h 2m 3s"),
+            (400, "0s"),
+        ] {
+            assert_eq!(duration_text(Duration::from_millis(ms)), text);
+        }
+    }
+
     /// A notice is the text of its slot with the values it needs: here
     /// with the text the slot has, whatever that is.
     fn holds(notice: &str, key: &str, values: &[(&str, &str)]) {
@@ -1156,6 +1266,65 @@ mod tests {
             &stopped_notice(stop, "watch"),
             "Monitor.notice.stopped_for_output",
             &[("events", "4"), ("seconds", "31")],
+        );
+    }
+
+    #[test]
+    fn the_notice_at_the_time_limit_carries_its_slots_text_the_duration_and_the_events() {
+        let limit = Duration::from_secs(90);
+        holds(
+            &expiry_notice(limit, 3, None, "watch"),
+            "Monitor.notice.expired",
+            &[("duration", "1m 30s"), ("events", "3")],
+        );
+        // With events the errors are not mentioned.
+        let file = Path::new("/tmp/tasks/m1.output");
+        assert_eq!(
+            expiry_notice(limit, 3, Some(file), "watch"),
+            expiry_notice(limit, 3, None, "watch")
+        );
+        let quiet = expiry_notice(limit, 0, None, "watch");
+        holds(
+            &quiet,
+            "Monitor.notice.expired_without_events",
+            &[("duration", "1m 30s")],
+        );
+        assert!(!quiet.contains("{stderr}"), "{quiet}");
+        let with_errors = expiry_notice(limit, 0, Some(file), "watch");
+        holds(
+            &with_errors,
+            "Monitor.notice.expired_without_events",
+            &[("duration", "1m 30s")],
+        );
+        let sentence = placeholder::prompt_todo("Monitor.notice.expired_without_events.stderr");
+        assert!(
+            with_errors.contains(sentence.split('{').next().unwrap()),
+            "{with_errors}"
+        );
+        assert_ne!(with_errors, quiet);
+        assert!(!with_errors.contains("{stderr}"), "{with_errors}");
+        assert!(!with_errors.contains("{output_file}"), "{with_errors}");
+    }
+
+    /// The sentence on errors stands where the text of the notice has
+    /// `{stderr}`, with a space after it, and after the text otherwise.
+    #[test]
+    fn values_are_placed_as_a_text_asks() {
+        assert_eq!(
+            fill(
+                "Quiet for {duration}. {stderr}Arm it again.",
+                &[("duration", "2s")],
+                &[("stderr", "It wrote errors. ")]
+            ),
+            "Quiet for 2s. It wrote errors. Arm it again."
+        );
+        assert_eq!(
+            fill(
+                "Quiet for {duration}. {stderr}Arm it again.",
+                &[("duration", "2s")],
+                &[("stderr", "")]
+            ),
+            "Quiet for 2s. Arm it again."
         );
     }
 }

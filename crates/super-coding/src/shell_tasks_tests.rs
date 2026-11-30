@@ -12,7 +12,9 @@ use crate::session::manager::SessionManager;
 use crate::session_runner::AgentSession;
 use crate::settings::{Mode, Settings};
 use crate::tasks::{TaskKind, TaskSpec, TaskStatus};
-use crate::tools::monitor::{Limits, MonitorTool, TooMuchOutput, dropped_notice, stopped_notice};
+use crate::tools::monitor::{
+    Limits, MonitorTool, TooMuchOutput, dropped_notice, expiry_notice, stopped_notice,
+};
 use crate::tools::task_stop::TaskStopTool;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -430,7 +432,7 @@ async fn a_monitor_ends_at_its_time_limit_with_one_notice() {
     let result = call(
         &tool,
         "call_wait",
-        json!({"description": "Wait for a file", "timeout_ms": 1000, "command": "echo waiting; sleep 30"}),
+        json!({"description": "Wait for a file", "timeout_ms": 1000, "command": "echo waiting; echo hidden 1>&2; sleep 30"}),
     )
     .await
     .unwrap();
@@ -446,6 +448,55 @@ async fn a_monitor_ends_at_its_time_limit_with_one_notice() {
     let messages = collect(&session, &seen);
     assert_eq!(events_of(&messages), ["waiting"]);
     assert_eq!(notices_of(&messages).len(), 1);
+    // The last notice names the time limit as a duration and the events
+    // delivered: the text of its slot is the notice's result.
+    let limit = Duration::from_millis(1000);
+    assert_eq!(
+        result_of(&notice).unwrap(),
+        expiry_notice(limit, 1, None, "Wait for a file")
+    );
+    let AgentMessage::Custom(custom) = &notice else {
+        unreachable!()
+    };
+    assert!(custom.content.as_text().contains(&format!(
+        "<result>{}</result>",
+        crate::notifications::escape(&expiry_notice(limit, 1, None, "Wait for a file"))
+    )));
+
+    // Without an event the notice says so, and when the command wrote
+    // errors meanwhile, that they are in the output file.
+    let quiet = call(
+        &tool,
+        "call_quiet",
+        json!({"description": "Quiet", "timeout_ms": 1000, "command": "sleep 30"}),
+    )
+    .await
+    .unwrap();
+    let errors = call(
+        &tool,
+        "call_errors",
+        json!({"description": "Errors only", "timeout_ms": 1000, "command": "echo failing 1>&2; sleep 30"}),
+    )
+    .await
+    .unwrap();
+    let quiet_id = quiet.details["taskId"].as_str().unwrap().to_string();
+    let errors_id = errors.details["taskId"].as_str().unwrap().to_string();
+    let quiet_notice = notice_of(&session, &seen, &quiet_id).await;
+    let errors_notice = notice_of(&session, &seen, &errors_id).await;
+    assert_eq!(
+        result_of(&quiet_notice).unwrap(),
+        expiry_notice(limit, 0, None, "Quiet")
+    );
+    let errors_file = std::path::PathBuf::from(errors.details["outputFile"].as_str().unwrap());
+    assert_eq!(
+        result_of(&errors_notice).unwrap(),
+        expiry_notice(limit, 0, Some(&errors_file), "Errors only")
+    );
+    assert_ne!(
+        expiry_notice(limit, 0, Some(&errors_file), "Errors only"),
+        expiry_notice(limit, 0, None, "Errors only")
+    );
+    assert_eq!(std::fs::read_to_string(&errors_file).unwrap(), "failing\n");
 
     // timeout_ms is cut to ten minutes, and a source is needed.
     let result = call(
