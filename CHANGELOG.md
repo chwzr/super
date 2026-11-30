@@ -53,7 +53,9 @@
   `ToolSession`.
 - `Bash` takes `run_in_background`: the command runs as a background task,
   for ten minutes by default and two hours at most, with its output in the
-  task's output file, and the agent is told when it ends. `Bash` also takes
+  task's output file, and the agent is told when it ends. A `cd` in it does
+  not carry over, and the result of a background command that holds one
+  tells the agent the folder the session's shell stays in. `Bash` also takes
   `description` and `dangerouslyDisableSandbox`, which has no effect.
 - `Monitor`, in the advanced mode, watches a script or a WebSocket in the
   background and brings each line of the script's output, or each frame,

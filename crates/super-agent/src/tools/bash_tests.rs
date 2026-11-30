@@ -824,6 +824,102 @@ async fn a_background_command_returns_at_once_and_its_end_is_reported() {
     assert_eq!(host.end_of("b2").await.status, TaskEndStatus::Completed);
 }
 
+/// A background command's `cd` moves only its own shell. The result of one
+/// that holds a `cd` says where the session's shell stays, with the text of
+/// its slot, and the next command starts there.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_background_command_that_holds_a_cd_is_told_where_the_shell_stays() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = canonical(directory.path());
+    std::fs::create_dir_all(root.join("sub/deeper")).unwrap();
+    let host = FakeHost::new(directory.path());
+    let mut bash = background_tool(directory.path(), &host);
+    bash.session.shell = Some(Arc::new(ShellDirectory::new()));
+    let started = |task: &str| {
+        format!(
+            "The command runs in the background as task {task}. Its output is written to {}.",
+            directory.path().join(format!("{task}.output")).display()
+        )
+    };
+
+    let result = run(
+        &bash,
+        json!({"command": "cd sub && pwd -P", "run_in_background": true}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        result.output_text(),
+        format!(
+            "{}\n{}",
+            started("b0"),
+            background_cd_notice(directory.path())
+        )
+    );
+    assert_eq!(host.end_of("b0").await.status, TaskEndStatus::Completed);
+    assert_eq!(
+        std::fs::read_to_string(directory.path().join("b0.output")).unwrap(),
+        format!("{}\n", root.join("sub").display())
+    );
+    assert_eq!(pwd(&bash).await, root.display().to_string());
+
+    // After a cd in the foreground the shell stays in that folder.
+    run(&bash, json!({"command": "cd sub"})).await.unwrap();
+    let result = run(
+        &bash,
+        json!({"command": "(cd deeper; pwd -P)", "run_in_background": true}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        result.output_text(),
+        format!(
+            "{}\n{}",
+            started("b1"),
+            background_cd_notice(&root.join("sub"))
+        )
+    );
+    host.end_of("b1").await;
+    assert_eq!(pwd(&bash).await, root.join("sub").display().to_string());
+
+    // A command without a cd gets no such note, and neither does a
+    // command in the foreground.
+    let result = run(
+        &bash,
+        json!({"command": "echo 'cd deeper'", "run_in_background": true}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.output_text(), started("b2"));
+    let result = run(&bash, json!({"command": "cd deeper && echo moved"}))
+        .await
+        .unwrap();
+    assert_eq!(result.output_text(), "moved");
+}
+
+/// The folder takes the place the text gives it, or follows a text that
+/// names no place for it.
+#[test]
+fn the_note_on_a_background_cd_carries_the_folder() {
+    let folder = Path::new("/work/sub");
+    assert_eq!(
+        with_folder("Still in {folder}, as before.", folder),
+        "Still in /work/sub, as before."
+    );
+    assert_eq!(
+        with_folder("The shell did not move.", folder),
+        "The shell did not move.\n<folder>/work/sub</folder>"
+    );
+    assert_eq!(
+        background_cd_notice(folder),
+        with_folder(
+            &placeholder::prompt_todo("Bash.notice.background_cd"),
+            folder
+        )
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_background_command_ends_at_its_time_limit_or_when_stopped() {

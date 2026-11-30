@@ -25,7 +25,9 @@
 //!   ([`command_rules::is_error_exit`]).
 //! - `run_in_background` registers the command as a task of the session
 //!   ([`crate::TaskHost`]); its output goes to the task's output file, and the
-//!   agent gets a notice when it ends or reaches its time limit.
+//!   agent gets a notice when it ends or reaches its time limit. Its `cd`
+//!   never carries over, and the result of a command that holds one
+//!   ([`command_rules::holds_cd`]) says so.
 //! - `dangerouslyDisableSandbox` is accepted and has no effect: there is no
 //!   sandbox.
 
@@ -415,6 +417,11 @@ impl BashTool {
             text.push('\n');
             text.push_str(&self.back_in_session_folder());
         }
+        // A background command's `cd` moves only its own shell.
+        if command_rules::holds_cd(command, shell::kind(&self.shell())) {
+            text.push('\n');
+            text.push_str(&background_cd_notice(directory));
+        }
         Ok(ToolResult {
             content: vec![ContentBlock::text(text)],
             details: json!({"backgroundTaskId": id, "outputFile": output.display().to_string()}),
@@ -675,6 +682,28 @@ fn large_output_notice(path: &Path, total_bytes: usize, preview: &str) -> String
         placeholder::prompt_todo("Bash.notice.large_output"),
         path.display(),
     )
+}
+
+/// What the result of a background command that holds a `cd` says: the
+/// shell of the session stays in `folder`, where the next command starts.
+/// The fixed text is a placeholder.
+fn background_cd_notice(folder: &Path) -> String {
+    with_folder(
+        &placeholder::prompt_todo("Bash.notice.background_cd"),
+        folder,
+    )
+}
+
+/// `text` with the folder it speaks of: in place of `{folder}` where the
+/// text has it, else after the text in `<folder>`, as the other notices
+/// carry their values.
+fn with_folder(text: &str, folder: &Path) -> String {
+    let folder = folder.display().to_string();
+    if text.contains("{folder}") {
+        text.replace("{folder}", &folder)
+    } else {
+        format!("{text}\n<folder>{folder}</folder>")
+    }
 }
 
 #[async_trait::async_trait]

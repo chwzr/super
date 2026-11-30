@@ -1308,7 +1308,9 @@ PowerShell or cmd, and works the same way in both modes.
   not an error.
 - With `run_in_background` the command runs as a background task, for ten
   minutes by default and two hours at most. Its output goes to the task's
-  output file, and the agent is told when it ends or reaches its limit.
+  output file, and the agent is told when it ends or reaches its limit. A
+  `cd` in it moves only the command's own shell; when the command holds one,
+  its result tells the agent the folder the session's shell stays in.
 - `dangerouslyDisableSandbox` is accepted and has no effect, because SUPER
   has no sandbox.
 

@@ -1,10 +1,11 @@
 //! What `Bash` reads from a command's text: whether it starts with a long
-//! sleep, and whether its exit code 1 is an answer rather than a failure.
+//! sleep, whether it holds a `cd`, and whether its exit code 1 is an answer
+//! rather than a failure.
 //!
 //! The reading is shallow on purpose. A command is split at `|`, `&`, `;`,
 //! line breaks and parentheses outside quotes into its parts. The first part
-//! decides whether the command starts with a sleep, and the last one decides
-//! the exit code, as in a pipeline.
+//! decides whether the command starts with a sleep, the last one decides the
+//! exit code, as in a pipeline, and any part may hold the `cd`.
 
 use crate::tools::shell::ShellKind;
 
@@ -19,6 +20,25 @@ const GIT_EXIT_ONE_ANSWERS: &[&str] = &["grep", "diff"];
 
 /// Words in front of a command that run it rather than name it.
 const WRAPPERS: &[&str] = &["time", "command", "builtin", "exec", "env", "nohup", "sudo"];
+
+/// Words of the shell's own grammar that a command may follow in its part,
+/// as in `if cd build; then` and `do cd "$folder"`.
+const KEYWORDS: &[&str] = &["if", "then", "elif", "else", "while", "until", "do", "!"];
+
+/// Commands that move the shell to another folder, in every shell.
+const FOLDER_COMMANDS: &[&str] = &["cd", "pushd", "popd"];
+
+/// What cmd also moves with.
+const CMD_FOLDER_COMMANDS: &[&str] = &["chdir"];
+
+/// What PowerShell also moves with.
+const POWERSHELL_FOLDER_COMMANDS: &[&str] = &[
+    "chdir",
+    "sl",
+    "set-location",
+    "push-location",
+    "pop-location",
+];
 
 /// The shortest sleep, in seconds, that a foreground command may not start
 /// with. A shorter one runs.
@@ -124,6 +144,33 @@ fn plain_number(word: &str) -> Option<f64> {
         return None;
     }
     word.parse().ok()
+}
+
+/// Whether `command` holds a command that moves the shell to another
+/// folder, in any of its parts: `cd`, `pushd` or `popd`, under cmd `chdir`
+/// too, and under PowerShell also `Set-Location`, `sl`, `Push-Location` and
+/// `Pop-Location`. Whether that command would run is not read.
+pub fn holds_cd(command: &str, shell: ShellKind) -> bool {
+    parts(command, shell).iter().any(|part| {
+        let Some(program) = part.iter().map(|word| word.text.as_str()).find(|word| {
+            !is_assignment(word) && !WRAPPERS.contains(word) && !KEYWORDS.contains(word)
+        }) else {
+            return false;
+        };
+        // PowerShell and cmd read names in any case.
+        let lower = program.to_ascii_lowercase();
+        match shell {
+            ShellKind::Pwsh | ShellKind::PowerShell => {
+                FOLDER_COMMANDS.contains(&lower.as_str())
+                    || POWERSHELL_FOLDER_COMMANDS.contains(&lower.as_str())
+            }
+            ShellKind::Cmd => {
+                FOLDER_COMMANDS.contains(&lower.as_str())
+                    || CMD_FOLDER_COMMANDS.contains(&lower.as_str())
+            }
+            _ => FOLDER_COMMANDS.contains(&program),
+        }
+    })
 }
 
 /// Whether the exit code `code` of `command` is an error. Every code but 0
@@ -414,6 +461,70 @@ mod tests {
             for command in ["Start-Sleep 30", "sleep -s 30", "SLEEP 30"] {
                 assert_eq!(long_leading_sleep(command, shell), None, "{command}");
             }
+        }
+    }
+
+    /// The reference's shell tool gave its note for the first list and
+    /// none for the second, on 2026-11-30.
+    #[test]
+    fn a_cd_is_found_in_any_part_of_a_command() {
+        for command in [
+            "cd /tmp && echo hi",
+            "(cd /tmp && echo hi)",
+            "pushd /tmp; echo hi",
+            "echo hi; cd /tmp",
+            "cd /nonexistent || echo failed",
+        ] {
+            assert!(holds_cd(command, ShellKind::Posix), "{command}");
+        }
+        for command in ["echo hi", "echo \"cd x\"; echo hi | cat"] {
+            assert!(!holds_cd(command, ShellKind::Posix), "{command}");
+        }
+        for command in [
+            "make\npopd",
+            "command cd build && make",
+            "if cd build; then make; fi",
+            "for d in */; do cd \"$d\"; done",
+            "A=1 cd sub",
+            "echo $(cd sub && pwd)",
+        ] {
+            assert!(holds_cd(command, ShellKind::Posix), "{command}");
+        }
+        for command in [
+            "echo cd",
+            "git -C sub status",
+            "cdk deploy",
+            "ls cd",
+            "CD /tmp",
+            "Set-Location /tmp",
+            "chdir /tmp",
+            "make # cd build",
+            "",
+        ] {
+            assert!(!holds_cd(command, ShellKind::Posix), "{command}");
+        }
+        for shell in [ShellKind::Pwsh, ShellKind::PowerShell] {
+            for command in [
+                "Set-Location C:\\work; npm test",
+                "set-location src",
+                "sl src",
+                "cd src",
+                "CD src",
+                "chdir src",
+                "Push-Location src; npm test; Pop-Location",
+                "npm test; Pop-Location",
+            ] {
+                assert!(holds_cd(command, shell), "{command}");
+            }
+            for command in ["Get-Location", "Write-Output 'cd src'", "npm test # cd src"] {
+                assert!(!holds_cd(command, shell), "{command}");
+            }
+        }
+        for command in ["cd /d C:\\work & dir", "CHDIR src", "pushd src & dir"] {
+            assert!(holds_cd(command, ShellKind::Cmd), "{command}");
+        }
+        for command in ["echo cd", "dir", "sl src"] {
+            assert!(!holds_cd(command, ShellKind::Cmd), "{command}");
         }
     }
 

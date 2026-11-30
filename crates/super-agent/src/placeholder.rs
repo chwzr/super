@@ -478,6 +478,10 @@ Usage notes:
     - Do not commit files that likely contain secrets (.env, credentials.json, etc). Warn the user if they specifically request to commit those files."#,
     ),
     (
+        "Bash.notice.background_cd",
+        r#"SUPER_PROMPT_TODO(Bash.notice.background_cd)"#,
+    ),
+    (
         "Bash.notice.large_output",
         r#"Output too large. Full output saved to the file in `<output-file>`; `<preview>` holds its first 2 KB."#,
     ),
