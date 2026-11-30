@@ -1992,6 +1992,43 @@ async fn the_settings_choose_the_texts_and_the_types_the_model_gets() {
     );
 }
 
+/// `notify_when_idle` is no parameter of `SendMessage` while agent teams are
+/// off: a call that names it is refused like one with any unknown
+/// parameter. While they are on it is one, and the tool says that notices
+/// of other sessions are not there yet.
+#[tokio::test]
+async fn a_call_with_notify_when_idle_is_refused_as_unknown_without_agent_teams() {
+    let call = |id: &str| {
+        Some(tool_call(
+            id,
+            "SendMessage",
+            json!({"to": "x", "message": "m", "notify_when_idle": true}),
+        ))
+    };
+    let fixture = fixture(vec![(
+        "main",
+        vec![call("s1"), Some(text("one")), call("s2"), Some(text("two"))],
+    )]);
+    let session = fixture.session.clone();
+    session.prompt(vec![AgentMessage::user("main")]).await;
+    let off = last_tool_result(&fixture.seen.of("main")[1].context);
+    assert!(off.is_error);
+    let refusal = texts(&off).join("\n");
+    assert!(
+        refusal.starts_with("Invalid tool arguments") && refusal.contains("notify_when_idle"),
+        "{refusal}"
+    );
+
+    session.update_settings(with_agent_teams());
+    session.prompt(vec![AgentMessage::user("again")]).await;
+    let on = last_tool_result(&fixture.seen.of("main")[3].context);
+    assert!(on.is_error);
+    assert_eq!(
+        texts(&on),
+        ["notify_when_idle is not available; leave it out."]
+    );
+}
+
 /// While `enableForkSubagents` is off, as it is until the settings say
 /// otherwise, no new agent is a fork: the type is not offered and a call
 /// that asks for it is refused. A fork that exists goes on as one.
