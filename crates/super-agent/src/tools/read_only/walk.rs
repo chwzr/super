@@ -8,6 +8,7 @@
 
 use tree_sitter::Node;
 
+use super::raw;
 use super::record::{Analysis, Command, Redirect, Refused, Setting, Walked, holds_placeholder};
 use super::scan;
 use super::tree::{self, any_node, children};
@@ -77,7 +78,7 @@ pub(crate) struct Walk<'source> {
 
 /// Walks the tree of `source` from its root.
 pub(crate) fn walk(root: Node<'_>, source: &str) -> Walked {
-    if root.has_error() {
+    if raw::refused(source) || root.has_error() {
         return Err(Refused);
     }
     let mut walk = Walk {
@@ -547,6 +548,13 @@ mod tests {
         assert!(walked("ls 'a b'").is_ok());
         assert_eq!(walked("ls 'a"), Err(Refused));
         assert_eq!(walked("ls &&"), Err(Refused));
+    }
+
+    #[test]
+    fn a_shape_of_the_line_as_written_is_refused() {
+        assert!(walked("echo 'a b'").is_ok());
+        assert_eq!(walked(r"echo a\ b"), Err(Refused));
+        assert_eq!(walked("ls =ls"), Err(Refused));
     }
 
     #[test]
