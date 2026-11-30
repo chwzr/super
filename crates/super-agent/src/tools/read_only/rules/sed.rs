@@ -96,14 +96,62 @@ fn plain_command(text: &str) -> bool {
         return false;
     }
     children(command).into_iter().all(|part| match part.kind() {
-        "command_name" => children(part)
-            .first()
-            .is_none_or(|name| matches!(name.kind(), "word" | "raw_string" | "string")),
-        kind => {
-            matches!(kind, "word" | "number" | "raw_string" | "string")
-                || kind.ends_with("_redirect")
+        "command_name" | "variable_assignment" => true,
+        kind if kind.ends_with("_redirect") => true,
+        _ => {
+            let spaced = tree::text(part, text).chars().any(char::is_whitespace);
+            plain_argument(part, text, spaced)
         }
     })
+}
+
+/// An argument the shell takes as it is written: a plain word, a number,
+/// one complete quoted text, or such pieces glued into one word. `spaced`
+/// says that the whole argument holds white space; a word of such an
+/// argument must not hold a quote.
+fn plain_argument(node: tree_sitter::Node<'_>, source: &str, spaced: bool) -> bool {
+    let text = tree::text(node, source);
+    let wrapped = |quote: char| text.len() >= 2 && text.starts_with(quote) && text.ends_with(quote);
+    match node.kind() {
+        "concatenation" => children(node)
+            .into_iter()
+            .all(|piece| plain_argument(piece, source, spaced)),
+        "word" => plain_word(text, spaced),
+        "string" => wrapped('"'),
+        "raw_string" => wrapped('\''),
+        "number" => true,
+        _ => false,
+    }
+}
+
+/// A word with nothing in it that the shell reads as more than text:
+/// outside a backslash's reach no backtick, no `$`, no `<(`, `>(` or `=(`,
+/// none of `;`, `|`, `&`, `<` and `>`, no quote when the argument holds
+/// white space, and no backslash as its last character.
+fn plain_word(text: &str, spaced: bool) -> bool {
+    let characters: Vec<char> = text.chars().collect();
+    let mut index = 0;
+    while let Some(&character) = characters.get(index) {
+        if character == '\\' {
+            if index + 1 == characters.len() {
+                return false;
+            }
+            index += 2;
+            continue;
+        }
+        let opens = characters.get(index + 1) == Some(&'(');
+        let refused = match character {
+            '`' | '$' | ';' | '|' | '&' | '<' | '>' => true,
+            '=' => opens,
+            '\'' | '"' => spaced,
+            _ => false,
+        };
+        if refused {
+            return false;
+        }
+        index += 1;
+    }
+    true
 }
 
 /// Whether a `$` in front of this character starts something the shell
@@ -431,6 +479,16 @@ mod tests {
     }
 
     #[test]
+    fn a_setting_in_front_and_glued_quoted_pieces_change_nothing() {
+        assert!(sed("LC_ALL=C sed -n 1p a.txt"));
+        assert!(sed("TZ=UTC sed 's/a/b/'"));
+        assert!(sed("sed -n '1'p a.txt"));
+        assert!(sed("sed -n 1p a'b'.txt"));
+        assert!(!sed("LC_ALL=C sed 's/a/b/' a.txt"));
+        assert!(!sed("sed -n '1p'a.txt"));
+    }
+
+    #[test]
     fn printing_lines_by_number_passes() {
         assert!(sed("sed -n '1p' a.txt"));
         assert!(sed("sed -n 1,2p a.txt"));
@@ -496,7 +554,12 @@ mod tests {
         assert!(!plain_command("sed -n 1p a{b,c}"));
         assert!(!plain_command("sed -n 1p 'a"));
         assert!(!plain_command("sed -n 1p a; ls"));
-        assert!(!plain_command("sed -n '1p'a.txt"));
+        assert!(plain_command("sed -n '1'p a.txt"));
+        assert!(plain_command("sed -n 1p a\"b\".txt"));
+        assert!(plain_command("s'e'd -n 1p a.txt"));
+        assert!(plain_command("LC_ALL=C sed -n 1p a.txt"));
+        assert!(plain_command("LC_ALL=C LANG=C sed -n 1p < a.txt"));
+        assert!(!plain_command("sed -n 1p a\\"));
         assert!(!plain_command("sed -n 1p ~[x]"));
         assert!(!plain_command("sed -n 1p =ls"));
         assert!(!plain_command("sed -n 1p <1-5>"));
