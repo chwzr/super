@@ -1,7 +1,7 @@
 //! The tools of the agent system: `Agent` starts an agent, `SendMessage`
-//! writes to one (or, from an agent, to the session that started it), and
-//! `ListAgents` lists the agents of the session. `TaskStop` stops a
-//! background agent like any other background task.
+//! writes to one (or, from an agent, to the session's main conversation or
+//! to an agent above it), and `ListAgents` lists the agents of the session.
+//! `TaskStop` stops a background agent like any other background task.
 //!
 //! Two settings of the session decide which texts the tools show the model
 //! (`super::texts`): `enableForkSubagents` whether `Agent` tells of the
@@ -10,7 +10,7 @@
 //! `notify_when_idle` and `Agent` shows its `name` parameter. `Agent` takes
 //! a `name` also while it does not show the parameter.
 
-use super::registry::{AgentRequest, Delivery, Isolation, Started};
+use super::registry::{AgentRequest, Delivery, Isolation, Started, sessions_above};
 use super::texts;
 use crate::child_turn::{AgentStatus, ChildTurnOutcome};
 use crate::notifications::{Priority, agent_message, escape};
@@ -25,7 +25,9 @@ use super_agent::{AgentTool, ExecutionMode, ToolResult, ToolUpdateSink};
 use super_ai::ContentBlock;
 use tokio_util::sync::CancellationToken;
 
-/// The address of the session that started an agent, for `SendMessage`.
+/// The address of the session's main conversation, for `SendMessage`: the
+/// session no agent started, however deep the sender is. It is also who a
+/// message of the main conversation is from.
 pub const MAIN: &str = "main";
 
 /// How many agents one page of `ListAgents` holds.
@@ -389,26 +391,42 @@ impl AgentTool for SendMessageTool {
             .filter(|summary| !summary.is_empty())
             .map(|summary| summary.chars().take(SUMMARY_LENGTH).collect());
         let session = session_of(&self.session)?;
+        // Who the message is from: the main conversation, or this agent.
+        let from = session
+            .agent_link()
+            .map_or_else(|| MAIN.to_string(), |link| link.id.clone());
 
+        // The sessions above this one, the main conversation last.
+        let above = sessions_above(&session)?;
         if to == MAIN {
-            let link = session
-                .agent_link()
+            let main = above
+                .last()
                 .context("This is the main session; give the id or name of one of its agents.")?;
-            let parent = link.parent.upgrade().context(
-                "The session that started this agent has ended, so the message cannot reach it.",
-            )?;
-            parent.queue_entry(agent_message(&link.id, MAIN, &args.message), Priority::Next);
+            main.queue_entry(agent_message(&from, MAIN, &args.message), Priority::Next);
             return Ok(ToolResult {
                 content: vec![ContentBlock::text("Sent to main.")],
-                details: with_summary(json!({"to": MAIN, "from": link.id}), summary),
+                details: with_summary(json!({"to": MAIN, "from": from}), summary),
+                ..Default::default()
+            });
+        }
+        // An agent above this one, by its id: the answer to a message whose
+        // `from` named it.
+        if let Some(agent) = above
+            .iter()
+            .find(|agent| agent.agent_link().is_some_and(|link| link.id == to))
+        {
+            agent.queue_entry(agent_message(&from, to, &args.message), Priority::Next);
+            return Ok(ToolResult {
+                content: vec![ContentBlock::text(format!("Sent to agent {to}."))],
+                details: with_summary(json!({"to": to, "from": from}), summary),
                 ..Default::default()
             });
         }
 
-        let registry = session
-            .agent_registry()
-            .context("This agent can send messages to main only.")?;
-        let (text, agent, resumed) = match registry.send(to, &args.message, tool_call_id)? {
+        let registry = session.agent_registry().context(
+            "This agent has no agents of its own to write to; write to main, or to an agent above it by its id.",
+        )?;
+        let (text, agent, resumed) = match registry.send(&from, to, &args.message, tool_call_id)? {
             Delivery::Queued(agent) => (
                 format!(
                     "Agent {} runs; the message reaches it at its next step.",

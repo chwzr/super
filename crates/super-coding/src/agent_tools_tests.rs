@@ -1338,7 +1338,7 @@ async fn a_message_to_a_finished_agent_resumes_it_in_the_background() {
 }
 
 #[tokio::test]
-async fn an_agent_writes_to_main_through_the_queue_of_its_parent() {
+async fn an_agent_writes_to_main_through_the_queue_of_the_main_conversation() {
     let fixture = fixture(vec![(
         "child task",
         vec![
@@ -1397,6 +1397,204 @@ async fn an_agent_writes_to_main_through_the_queue_of_its_parent() {
     assert_eq!(
         refused.to_string(),
         "This is the main session; give the id or name of one of its agents."
+    );
+}
+
+/// The session of the one agent `registry` has, once it has started.
+async fn only_agent_of(registry: &Arc<AgentRegistry>) -> (String, Arc<AgentSession>) {
+    let listed = registry.clone();
+    eventually("the agent is there", || listed.list().len() == 1).await;
+    let id = registry.list()[0].id.clone();
+    let session = registry.session_of(&id).unwrap();
+    (id, session)
+}
+
+/// The messages of agents among what waits for `session`, as who sent each
+/// and what it says.
+fn messages_for(session: &AgentSession) -> Vec<(String, String)> {
+    session
+        .take_queued_for_test()
+        .iter()
+        .filter_map(sent_message)
+        .collect()
+}
+
+/// `SendMessage` as the agent of `session` calls it; its text, or its error.
+async fn send_as(session: &Arc<AgentSession>, to: &str, message: &str) -> Result<String, String> {
+    let send = agent_tools(Arc::downgrade(session))
+        .into_iter()
+        .find(|tool| tool.name() == "SendMessage")
+        .unwrap();
+    send.execute(
+        "call",
+        json!({"to": to, "message": message}),
+        CancellationToken::new(),
+        None,
+    )
+    .await
+    .map(|result| result.output_text())
+    .map_err(|error| error.to_string())
+}
+
+/// `main` is the session's main conversation for every agent, also for an
+/// agent that another agent started. A message names its sender by its id,
+/// an agent answers the agent above it by that id, and the main
+/// conversation answers an agent further down by its id while it runs.
+#[tokio::test]
+async fn main_is_the_main_conversation_for_an_agent_of_an_agent() {
+    let fixture = fixture(vec![
+        ("outer task", vec![None]),
+        ("inner task", vec![None, Some(text("inner done"))]),
+    ])
+    .quiet();
+    let main = fixture.session.clone();
+    let registry = fixture.registry();
+    registry
+        .start(
+            request("Outer", "outer task", true),
+            "call_1",
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let (outer_id, outer) = only_agent_of(&registry).await;
+    let outer_registry = outer.agent_registry().unwrap();
+    outer_registry
+        .start(
+            request("Inner", "inner task", true),
+            "call_2",
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let (inner_id, inner) = only_agent_of(&outer_registry).await;
+    let seen = fixture.seen.clone();
+    eventually("both agents ask", || {
+        seen.count("outer task") == 1 && seen.count("inner task") == 1
+    })
+    .await;
+
+    // From two levels down, `main` is the main conversation, and the agent
+    // in between hears nothing of it.
+    assert_eq!(
+        send_as(&inner, "main", "from below").await.unwrap(),
+        "Sent to main."
+    );
+    assert_eq!(
+        messages_for(&main),
+        [(inner_id.clone(), "from below".to_string())]
+    );
+    assert!(messages_for(&outer).is_empty());
+    assert_eq!(
+        send_as(&outer, "main", "from the middle").await.unwrap(),
+        "Sent to main."
+    );
+    assert_eq!(
+        messages_for(&main),
+        [(outer_id.clone(), "from the middle".to_string())]
+    );
+    // The main conversation has no `main` to write to.
+    assert_eq!(
+        send_as(&main, "main", "hello").await.unwrap_err(),
+        "This is the main session; give the id or name of one of its agents."
+    );
+
+    // An agent's message to its own agent names the agent, not `main`, and
+    // the agent below answers it by that id.
+    assert_eq!(
+        send_as(&outer, &inner_id, "how far?").await.unwrap(),
+        format!("Agent {inner_id} runs; the message reaches it at its next step.")
+    );
+    assert_eq!(
+        messages_for(&inner),
+        [(outer_id.clone(), "how far?".to_string())]
+    );
+    assert_eq!(
+        send_as(&inner, &outer_id, "halfway").await.unwrap(),
+        format!("Sent to agent {outer_id}.")
+    );
+    assert_eq!(
+        messages_for(&outer),
+        [(inner_id.clone(), "halfway".to_string())]
+    );
+    assert!(messages_for(&main).is_empty());
+
+    // The main conversation answers the agent two levels down by its id,
+    // and its own agent the same way; both read `main` as the sender.
+    assert_eq!(
+        send_as(&main, &inner_id, "go on").await.unwrap(),
+        format!("Agent {inner_id} runs; the message reaches it at its next step.")
+    );
+    assert_eq!(
+        messages_for(&inner),
+        [("main".to_string(), "go on".to_string())]
+    );
+    send_as(&main, &outer_id, "you too").await.unwrap();
+    assert_eq!(
+        messages_for(&outer),
+        [("main".to_string(), "you too".to_string())]
+    );
+    // An agent reaches its own agents and the agents above it, no other.
+    assert_eq!(
+        send_as(&inner, "a00000000", "anyone?").await.unwrap_err(),
+        "No agent of this session has the id or name 'a00000000'; ListAgents lists them."
+    );
+
+    // Once the agent two levels down has ended, only the agent that
+    // started it resumes it.
+    outer_registry.stop_all();
+    outer_registry
+        .wait_until_stopped(
+            &inner_id,
+            std::time::Duration::from_secs(10),
+            &CancellationToken::new(),
+        )
+        .await;
+    assert_eq!(outer_registry.list()[0].status, TaskStatus::Stopped);
+    assert_eq!(
+        send_as(&main, &inner_id, "again").await.unwrap_err(),
+        format!(
+            "Agent {inner_id} has ended, and only agent {outer_id}, which started it, can resume it; write to {outer_id}."
+        )
+    );
+    assert_eq!(
+        send_as(&outer, &inner_id, "again").await.unwrap(),
+        format!("Agent {inner_id} had ended; the message resumes it in the background.")
+    );
+    let seen = fixture.seen.clone();
+    eventually("the inner agent ran again", || {
+        seen.count("inner task") == 2
+    })
+    .await;
+    let resumed = &fixture.seen.of("inner task")[1];
+    let delivered = user_text(resumed.context.messages.last().unwrap()).unwrap();
+    assert!(
+        delivered.contains(&format!(
+            "<from>{outer_id}</from>\n<message>again</message>"
+        )),
+        "{delivered}"
+    );
+    main.stop_background_tasks();
+}
+
+/// An agent that starts no agents writes to main and to the agents above
+/// it; any other address is refused with what it can do.
+#[tokio::test]
+async fn an_agent_without_agents_of_its_own_writes_to_main_and_upwards() {
+    let fixture = fixture(Vec::new()).quiet();
+    let session = fixture.session.clone();
+    let explore = type_named(&session, "Explore");
+    let reader = child_of(&session, &explore, 1);
+    assert!(reader.agent_registry().is_none());
+    assert_eq!(
+        send_as(&reader, "main", "found it").await.unwrap(),
+        "Sent to main."
+    );
+    let id = reader.agent_link().unwrap().id.clone();
+    assert_eq!(messages_for(&session), [(id, "found it".to_string())]);
+    assert_eq!(
+        send_as(&reader, "someone", "hello").await.unwrap_err(),
+        "This agent has no agents of its own to write to; write to main, or to an agent above it by its id."
     );
 }
 
@@ -3226,7 +3424,7 @@ async fn a_message_that_reaches_an_agent_after_its_last_turn_belongs_to_its_run(
     *registry.before_close.lock().unwrap() = Some(Box::new(move || {
         let registry = weak.upgrade().unwrap();
         assert!(matches!(
-            registry.send(&to, "one more thing", "call_2"),
+            registry.send("main", &to, "one more thing", "call_2"),
             Ok(crate::agents::registry::Delivery::Queued(_))
         ));
     }));

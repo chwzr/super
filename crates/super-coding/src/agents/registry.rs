@@ -19,6 +19,13 @@
 //! others are reached by their ids. The call's `description` says what the
 //! agent does and is no name.
 //!
+//! `main` addresses the session's main conversation, from every agent
+//! however deep it is ([`sessions_above`]). A message names its sender:
+//! `main`, or the id of the agent that sent it. An agent answers the agent
+//! that started it, or one further up, by that id, and a session reaches a
+//! running agent of one of its agents by its id too, so that the main
+//! conversation can answer whoever wrote to it.
+//!
 //! Every agent also has a short ref, six hex digits made from its id (more
 //! when an earlier agent of the session has the same six). `ListAgents`
 //! prints it after the agent's name as ` [ref]`, and a message sent to a
@@ -175,7 +182,8 @@ pub enum Isolation {
 /// What an agent's session knows of the session that started it.
 #[derive(Debug, Clone)]
 pub struct AgentLink {
-    /// The session that started the agent: `main` for `SendMessage`.
+    /// The session that started the agent. `SendMessage` to `main` goes
+    /// further up, to the session no agent started ([`sessions_above`]).
     pub parent: Weak<AgentSession>,
     /// The agent's id in its parent's registry.
     pub id: String,
@@ -288,6 +296,25 @@ pub(crate) enum Delivery {
     Queued(AgentInfo),
     /// The agent had ended: the message resumes it in the background.
     Resumed(AgentInfo),
+}
+
+/// The sessions above `session`, nearest first: the one that started it,
+/// the one that started that one, and so on; the last is the session's main
+/// conversation, which `main` addresses. Empty for the main conversation
+/// itself. Fails when one of them has ended, since nothing reaches the main
+/// conversation through it any more.
+pub(crate) fn sessions_above(session: &AgentSession) -> anyhow::Result<Vec<Arc<AgentSession>>> {
+    let mut above = Vec::new();
+    let mut link = session.agent_link().cloned();
+    while let Some(current) = link {
+        let parent = current
+            .parent
+            .upgrade()
+            .context("A session above this agent has ended, so the message cannot reach it.")?;
+        link = parent.agent_link().cloned();
+        above.push(parent);
+    }
+    Ok(above)
 }
 
 /// One agent the registry knows.
@@ -804,9 +831,17 @@ impl AgentRegistry {
 
     /// Deliver `message` to an agent: at its next step while it runs, else
     /// by resuming it in the background as a run that the tool call
-    /// `tool_use_id` started.
+    /// `tool_use_id` started. `from` names the sender in the message: `main`
+    /// for the main conversation, else the sending agent's id.
+    ///
+    /// `to` is an agent of this session, by its id, its name, or either
+    /// with its ref. An id that is none of them is looked for among the
+    /// agents of this session's agents and theirs: such an agent gets the
+    /// message while it runs, and only the agent that started it resumes
+    /// it.
     pub(crate) fn send(
         self: &Arc<Self>,
+        from: &str,
         to: &str,
         message: &str,
         tool_use_id: &str,
@@ -816,20 +851,19 @@ impl AgentRegistry {
             .upgrade()
             .context("The session has ended, so it cannot send a message.")?;
         // A workflow's or a job's child runs as its workflow or job says.
-        let record = self.resolve(to, |record| record.origin.is_agent_call())?;
+        let record = match self.resolve(to, |record| record.origin.is_agent_call()) {
+            Ok(record) => record,
+            Err(unknown) => {
+                let Some((registry, record)) = self.find_below(to) else {
+                    return Err(unknown);
+                };
+                return registry.send_to_running(from, &record, message);
+            }
+        };
         let _starting = self.starting.lock().unwrap();
-        let note = agent_message("main", &record.id, message);
+        let note = agent_message(from, &record.id, message);
         if record.is_running() {
-            if !record.info(Some(&owner)).status.is_running() {
-                anyhow::bail!(
-                    "Agent {} is stopping; send the message again once it has stopped.",
-                    record.id
-                );
-            }
-            if let Some(session) = record.built() {
-                session.queue_entry(note, Priority::Next);
-            }
-            return Ok(Delivery::Queued(record.info(Some(&owner))));
+            return self.queue_for(&owner, &record, note).map(Delivery::Queued);
         }
         self.check_room()?;
         if let Some(stored) = &record.stored {
@@ -853,6 +887,72 @@ impl AgentRegistry {
         record.begin_run(true, handle.stop_signal());
         self.spawn_run(record.clone(), session, handle, note);
         Ok(Delivery::Resumed(record.info(Some(&owner))))
+    }
+
+    /// Queue `note` for the running agent of `record`, which reads it at
+    /// its next step. Called with the `starting` lock held.
+    fn queue_for(
+        &self,
+        owner: &AgentSession,
+        record: &AgentRecord,
+        note: AgentMessage,
+    ) -> anyhow::Result<AgentInfo> {
+        if !record.info(Some(owner)).status.is_running() {
+            anyhow::bail!(
+                "Agent {} is stopping; send the message again once it has stopped.",
+                record.id
+            );
+        }
+        if let Some(session) = record.built() {
+            session.queue_entry(note, Priority::Next);
+        }
+        Ok(record.info(Some(owner)))
+    }
+
+    /// Deliver `message` to the agent of `record`, one of this registry's,
+    /// for a sender further up than the session that started it: the agent
+    /// gets it while it runs. One that has ended is resumed only by the
+    /// session that started it, where its run and its report belong.
+    fn send_to_running(
+        &self,
+        from: &str,
+        record: &AgentRecord,
+        message: &str,
+    ) -> anyhow::Result<Delivery> {
+        let owner = self.owner()?;
+        let _starting = self.starting.lock().unwrap();
+        if !record.is_running() {
+            let starter = owner
+                .agent_link()
+                .map_or_else(|| MAIN.to_string(), |link| link.id.clone());
+            anyhow::bail!(
+                "Agent {} has ended, and only agent {starter}, which started it, can resume it; write to {starter}.",
+                record.id
+            );
+        }
+        let note = agent_message(from, &record.id, message);
+        self.queue_for(&owner, record, note).map(Delivery::Queued)
+    }
+
+    /// The agent with the id `id` among the agents that this session's
+    /// agents started, and theirs, with the registry it belongs to. Only
+    /// agents whose sessions are built are looked through: one that runs
+    /// has its session built.
+    fn find_below(&self, id: &str) -> Option<(Arc<AgentRegistry>, Arc<AgentRecord>)> {
+        self.built_sessions().into_iter().find_map(|(_, session)| {
+            let registry = session.agent_registry()?;
+            let own = registry
+                .records
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|record| record.id == id && record.origin.is_agent_call())
+                .cloned();
+            match own {
+                Some(record) => Some((registry, record)),
+                None => registry.find_below(id),
+            }
+        })
     }
 
     /// Add the record of `session`, a child that a workflow run or a job
