@@ -106,8 +106,18 @@ pub trait AgentTool: Send + Sync {
     fn accepted_parameters(&self) -> Value {
         self.parameters()
     }
+    /// Whether the tool's calls may run at the same time as the other calls
+    /// of one answer, when nothing is known of the call.
     fn execution_mode(&self) -> ExecutionMode {
         ExecutionMode::Parallel
+    }
+    /// The run mode of one call, which the loop asks for with the call's
+    /// arguments as [`prepare_arguments`](Self::prepare_arguments) left
+    /// them: [`execution_mode`](Self::execution_mode) unless the tool
+    /// decides by what a call does, as `Bash` does for a command that only
+    /// reads.
+    fn execution_mode_for(&self, _args: &Value) -> ExecutionMode {
+        self.execution_mode()
     }
     /// Normalize raw arguments before schema validation (compat shims).
     fn prepare_arguments(&self, args: Value) -> Value {

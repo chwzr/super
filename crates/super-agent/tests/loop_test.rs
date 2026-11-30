@@ -1267,3 +1267,157 @@ async fn a_run_cancelled_while_its_tools_run_sends_the_model_no_more_requests() 
         other => panic!("expected an aborted answer, got {other:?}"),
     }
 }
+
+/// A tool whose calls say themselves whether they run alone, with
+/// `alone`, or with the older `solo`, which the tool takes for it.
+#[derive(Default)]
+struct ByArgumentTool {
+    active: AtomicUsize,
+    peak: AtomicUsize,
+    /// How many calls ran when a call that runs alone started and ended.
+    seen_alone: Mutex<Vec<usize>>,
+    /// The arguments the loop asked the run mode with.
+    asked: Mutex<Vec<Value>>,
+}
+
+#[async_trait::async_trait]
+impl AgentTool for ByArgumentTool {
+    fn name(&self) -> &str {
+        "by_argument"
+    }
+
+    fn description(&self) -> String {
+        "a tool whose call says how it runs".into()
+    }
+
+    fn parameters(&self) -> Value {
+        json!({"type": "object", "properties": {"alone": {"type": "boolean"}}})
+    }
+
+    fn prepare_arguments(&self, mut args: Value) -> Value {
+        if let Some(object) = args.as_object_mut()
+            && let Some(solo) = object.remove("solo")
+        {
+            object.insert("alone".into(), solo);
+        }
+        args
+    }
+
+    fn execution_mode_for(&self, args: &Value) -> super_agent::ExecutionMode {
+        self.asked.lock().unwrap().push(args.clone());
+        if args["alone"] == true {
+            super_agent::ExecutionMode::Sequential
+        } else {
+            super_agent::ExecutionMode::Parallel
+        }
+    }
+
+    async fn execute(
+        &self,
+        _id: &str,
+        args: Value,
+        _cancel: CancellationToken,
+        _on_update: Option<ToolUpdateSink>,
+    ) -> anyhow::Result<ToolResult> {
+        let alone = args["alone"] == true;
+        let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peak.fetch_max(active, Ordering::SeqCst);
+        if alone {
+            self.seen_alone.lock().unwrap().push(active);
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        if alone {
+            self.seen_alone
+                .lock()
+                .unwrap()
+                .push(self.active.load(Ordering::SeqCst));
+        }
+        self.active.fetch_sub(1, Ordering::SeqCst);
+        Ok(ToolResult::text("ran"))
+    }
+}
+
+fn result_ids(messages: &[AgentMessage]) -> Vec<&str> {
+    messages
+        .iter()
+        .filter_map(|message| match message {
+            AgentMessage::ToolResult(result) => Some(result.tool_call_id.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_tool_is_asked_how_a_call_runs_with_the_calls_arguments() {
+    let tool = Arc::new(ByArgumentTool::default());
+    // The fixed mode of the tool is the default: its calls run together.
+    assert_eq!(tool.execution_mode(), super_agent::ExecutionMode::Parallel);
+    let config = scripted_config(vec![
+        answer(vec![
+            call("t0", "by_argument", json!({})),
+            call("t1", "by_argument", json!({"alone": false})),
+            call("a0", "by_argument", json!({"alone": true})),
+            call("t2", "by_argument", json!({})),
+            call("t3", "by_argument", json!({})),
+            call("a1", "by_argument", json!({"solo": true})),
+        ]),
+        assistant_text("done", StopReason::Stop),
+    ]);
+    let messages = run_agent_loop(
+        vec![AgentMessage::user("go")],
+        AgentContext {
+            tools: vec![tool.clone()],
+            ..Default::default()
+        },
+        config,
+        CancellationToken::new(),
+        Arc::new(|_| {}),
+    )
+    .await;
+
+    // The calls around a call that runs alone ran two at a time, and each
+    // call that runs alone was the only one from its start to its end.
+    assert_eq!(tool.peak.load(Ordering::SeqCst), 2);
+    assert_eq!(*tool.seen_alone.lock().unwrap(), [1, 1, 1, 1]);
+    assert_eq!(result_ids(&messages), ["t0", "t1", "a0", "t2", "t3", "a1"]);
+    // The tool was asked once for each call, with the arguments as it
+    // prepared them.
+    assert_eq!(
+        *tool.asked.lock().unwrap(),
+        [
+            json!({}),
+            json!({"alone": false}),
+            json!({"alone": true}),
+            json!({}),
+            json!({}),
+            json!({"alone": true}),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_tool_is_not_asked_when_every_call_of_the_run_runs_alone() {
+    let tool = Arc::new(ByArgumentTool::default());
+    let mut config = scripted_config(vec![
+        answer(vec![
+            call("t0", "by_argument", json!({})),
+            call("t1", "by_argument", json!({})),
+        ]),
+        assistant_text("done", StopReason::Stop),
+    ]);
+    config.tool_execution = super_agent::ExecutionMode::Sequential;
+    let messages = run_agent_loop(
+        vec![AgentMessage::user("go")],
+        AgentContext {
+            tools: vec![tool.clone()],
+            ..Default::default()
+        },
+        config,
+        CancellationToken::new(),
+        Arc::new(|_| {}),
+    )
+    .await;
+    assert_eq!(tool.peak.load(Ordering::SeqCst), 1);
+    assert!(tool.asked.lock().unwrap().is_empty());
+    assert_eq!(result_ids(&messages), ["t0", "t1"]);
+}

@@ -439,16 +439,18 @@ async fn execute_tool_batch(
         });
     }
 
-    // The calls run in the order of the answer: a run of calls whose tools
-    // may run at the same time runs together, and a call whose tool runs
-    // alone (`ExecutionMode::Sequential`: it changes files or the shell)
-    // waits for every call before it and runs before every call after it.
+    // The calls run in the order of the answer: a run of calls that may
+    // run at the same time runs together, and a call that runs alone
+    // (`ExecutionMode::Sequential`: it changes files or the shell) waits
+    // for every call before it and runs before every call after it. Each
+    // tool is asked with the call's arguments, since a tool may decide by
+    // what the call does.
     let mut finalized: Vec<FinalizedCall> = Vec::new();
     let mut together: Vec<PreparedToolCall> = Vec::new();
     for p in prepared {
         let alone = match &p {
-            PreparedToolCall::Run { tool, .. } => {
-                all_sequential || tool.execution_mode() == ExecutionMode::Sequential
+            PreparedToolCall::Run { tool, args, .. } => {
+                all_sequential || tool.execution_mode_for(args) == ExecutionMode::Sequential
             }
             PreparedToolCall::Immediate(_) => all_sequential,
         };
