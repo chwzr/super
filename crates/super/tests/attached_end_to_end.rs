@@ -238,7 +238,9 @@ fn entry_ids(view: &AgentSession) -> Vec<String> {
         .collect()
 }
 
-/// The text of the conversation in a view's mirror.
+/// The text of the conversation in a view's mirror, as a client shows it:
+/// without the system messages, the session's own words to the model,
+/// which depend on the skills the machine has.
 fn transcript(view: &AgentSession) -> Vec<String> {
     view.manager
         .lock()
@@ -246,6 +248,7 @@ fn transcript(view: &AgentSession) -> Vec<String> {
         .build_session_context()
         .messages
         .iter()
+        .filter(|message| !matches!(message, AgentMessage::System(_)))
         .map(|message| match message {
             AgentMessage::User(user) => format!("user: {}", user.content.as_text()),
             AgentMessage::Assistant(assistant) => format!("assistant: {}", assistant.text()),
@@ -515,7 +518,13 @@ async fn a_lost_daemon_is_reported_reconnected_and_finally_handed_back() {
     assert!(!terminal.view.is_remote());
     let local = super_coding::SessionManager::open(Path::new(&file)).expect("the file opens");
     assert_eq!(local.session_id(), terminal.remote.session_id());
-    assert_eq!(local.build_session_context().messages.len(), 4);
+    let shown = local
+        .build_session_context()
+        .messages
+        .iter()
+        .filter(|message| !matches!(message, AgentMessage::System(_)))
+        .count();
+    assert_eq!(shown, 4);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

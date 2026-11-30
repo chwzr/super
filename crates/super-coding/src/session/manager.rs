@@ -992,6 +992,24 @@ impl SessionManager {
         }
     }
 
+    /// The messages the conversation's context holds as stored, oldest
+    /// first, without copying them: those of the active branch, and after a
+    /// compaction the ones it kept. Summaries are not among them.
+    pub fn context_messages(&self) -> Vec<&AgentMessage> {
+        let mut messages = Vec::new();
+        for entry in self.build_context_entries() {
+            match entry {
+                SessionEntry::Message { message, .. } => messages.push(message),
+                SessionEntry::Compaction {
+                    retained_tail: Some(tail),
+                    ..
+                } => messages.extend(tail.iter()),
+                _ => {}
+            }
+        }
+        messages
+    }
+
     /// Messages + model + thinking level for the next LLM call.
     pub fn build_session_context(&self) -> SessionContext {
         // Model/thinking come from the full active path.

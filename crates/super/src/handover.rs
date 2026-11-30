@@ -850,11 +850,14 @@ mod end_to_end {
         }
     }
 
+    /// The text of each message but the system messages: what the session
+    /// tells the model itself depends on the skills the machine has.
     fn texts(messages: &serde_json::Value) -> Vec<String> {
         messages["messages"]
             .as_array()
             .unwrap()
             .iter()
+            .filter(|message| message["role"] != "system")
             .map(|message| match &message["content"] {
                 serde_json::Value::String(text) => text.clone(),
                 serde_json::Value::Array(blocks) => blocks
@@ -865,6 +868,19 @@ mod end_to_end {
                 _ => String::new(),
             })
             .collect()
+    }
+
+    /// How many messages of the session's conversation a client shows.
+    fn shown_messages(agent: &super_coding::AgentSession) -> usize {
+        agent
+            .manager
+            .lock()
+            .unwrap()
+            .build_session_context()
+            .messages
+            .iter()
+            .filter(|message| !matches!(message, super_agent::AgentMessage::System(_)))
+            .count()
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1016,12 +1032,8 @@ mod end_to_end {
             let manager = agent.manager.lock().unwrap();
             assert_eq!(manager.session_id(), session_id);
             assert!(manager.session_file().is_none(), "the view writes nothing");
-            assert_eq!(
-                manager.build_session_context().messages.len(),
-                2,
-                "the transcript stayed"
-            );
         }
+        assert_eq!(shown_messages(&agent), 2, "the transcript stayed");
 
         agent
             .prompt_with_mode(
@@ -1030,15 +1042,7 @@ mod end_to_end {
             )
             .await;
         tokio::time::timeout(Duration::from_secs(20), async {
-            while agent
-                .manager
-                .lock()
-                .unwrap()
-                .build_session_context()
-                .messages
-                .len()
-                < 4
-            {
+            while shown_messages(&agent) < 4 {
                 // The daemon's events reach the view through the sink.
                 let _ = tokio::time::timeout(Duration::from_millis(100), sink_rx.recv()).await;
             }

@@ -31,6 +31,7 @@ pub mod skills;
 pub mod stored_state;
 #[cfg(test)]
 mod stored_state_tests;
+pub mod system_messages;
 pub mod system_prompt;
 pub mod tasks;
 #[cfg(test)]

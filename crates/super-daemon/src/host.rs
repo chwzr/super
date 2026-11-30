@@ -871,7 +871,15 @@ mod tests {
 
         let resumed = fixture.host.load(&id).await.expect("load");
         assert_eq!(resumed.session_id, id);
-        assert_eq!(resumed.session.messages().len(), 2);
+        // The prompt and the answer; a system message with the lists is
+        // among them only where the machine has skills to list.
+        let shown = resumed
+            .session
+            .messages()
+            .into_iter()
+            .filter(|message| !matches!(message, AgentMessage::System(_)))
+            .count();
+        assert_eq!(shown, 2);
         assert!(matches!(
             fixture.host.load("nope").await,
             Err(HostError::Unknown(_))

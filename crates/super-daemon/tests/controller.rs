@@ -275,6 +275,9 @@ async fn a_controller_creates_prompts_and_follows_a_session_on_another_machine()
         .unwrap()
         .iter()
         .filter_map(|message| message["role"].as_str())
+        // A system message with the lists is there only where the machine
+        // has skills to list.
+        .filter(|role| *role != "system")
         .collect();
     assert_eq!(roles, ["user", "assistant"]);
 

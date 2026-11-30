@@ -9,10 +9,10 @@
 //! order.
 
 use crate::agent_tools_tests::{
-    Seen, core_tools, lanes, last_tool_result, notice_header, notice_text, queued, settings, texts,
-    user_text,
+    Seen, core_tools, lanes, last_tool_result, notice_header, notice_text, queued, settings,
+    system_texts, texts, user_text,
 };
-use crate::background_tests::{eventually, model, text, tool_call};
+use crate::background_tests::{eventually, model, model_without_system_messages, text, tool_call};
 use crate::session::manager::{SessionManager, workflows_dir};
 use crate::settings::{Mode, ProjectTrustDefault, Settings};
 use crate::skills::{Skill, skill_text};
@@ -337,17 +337,30 @@ async fn the_advanced_mode_lists_skills_for_the_tool_and_the_basic_mode_does_not
     let session = fixture.session.clone();
     session.prompt(vec![AgentMessage::user("main")]).await;
     assert!(tool_names(&fixture.seen, 0).contains(&"Skill".to_string()));
-    let prompt = system_prompt(&fixture.seen, 0);
+    // The list comes in the system message after the user's first message,
+    // next to the agent types, with each description whole; the system
+    // prompt holds no list.
     let list = format!(
         "{}\n<available_skills>\n  <skill>\n    <name>workflow-authoring</name>\n    <description>{}</description>\n  </skill>\n  <skill>\n    <name>review</name>\n    <description>Use review</description>\n  </skill>\n</available_skills>",
         prompt_todo("Skill.list"),
         prompt_todo("Skill.workflow-authoring.description"),
     );
-    assert!(prompt.contains(&list), "{prompt}");
+    let request = &fixture.seen.of("main")[0].context;
+    assert_eq!(user_text(&request.messages[0]).as_deref(), Some("main"));
+    let said = system_texts(request);
+    assert_eq!(said.len(), 1);
+    assert_eq!(
+        said[0],
+        format!(
+            "{}\n\n{list}",
+            crate::agents::type_list_section(&session.agent_type_list())
+        )
+    );
+    assert!(!system_prompt(&fixture.seen, 0).contains(&prompt_todo("Skill.list")));
     // No file, no word on reading it, and no skill only the user starts.
-    assert!(!prompt.contains("SKILL.md"));
-    assert!(!prompt.contains("<location>"));
-    assert!(!prompt.contains("<name>mine</name>"));
+    assert!(!said[0].contains("SKILL.md"));
+    assert!(!said[0].contains("<location>"));
+    assert!(!said[0].contains("<name>mine</name>"));
 
     // The basic mode keeps today's way: no tool and no such list; the
     // system prompt the host builds lists the skills with their files.
@@ -357,6 +370,14 @@ async fn the_advanced_mode_lists_skills_for_the_tool_and_the_basic_mode_does_not
     session.prompt(vec![AgentMessage::user("again")]).await;
     assert!(!tool_names(&fixture.seen, 1).contains(&"Skill".to_string()));
     assert!(!system_prompt(&fixture.seen, 1).contains(&prompt_todo("Skill.list")));
+    // The second message brought no list: the conversation holds the one
+    // of the first turn and nothing after "again".
+    let request = &fixture.seen.of("main")[1].context;
+    assert_eq!(system_texts(request).len(), 1);
+    assert_eq!(
+        user_text(request.messages.last().unwrap()).as_deref(),
+        Some("again")
+    );
     let basic_prompt =
         crate::system_prompt::build_system_prompt(&crate::system_prompt::SystemPromptOptions {
             mode: Mode::Basic,
@@ -1401,15 +1422,139 @@ async fn a_workflow_needs_a_script_a_path_or_a_name() {
 
 #[tokio::test]
 async fn a_workflow_turn_still_says_the_user_asked_for_one() {
-    let fixture = fixture(vec![("main", vec![Some(text("ok"))])]);
-    fixture
-        .session
+    let fixture = fixture(vec![(
+        "main",
+        vec![Some(text("ok")), Some(text("fine")), Some(text("again"))],
+    )]);
+    let session = &fixture.session;
+    session
         .prompt_with_mode(vec![AgentMessage::user("main")], PromptMode::Workflow)
         .await;
+    session
+        .prompt(vec![AgentMessage::user("an ordinary one")])
+        .await;
+    session
+        .prompt_with_mode(vec![AgentMessage::user("once more")], PromptMode::Workflow)
+        .await;
+    let opt_in = prompt_todo("Workflow.opt_in");
+    let requests = fixture.seen.of("main");
+    // It says so in a system message with the user's turn, the last
+    // message before the answer, and not in the system prompt, which is
+    // the same on every turn.
+    let first = &requests[0].context;
     assert!(
-        system_prompt(&fixture.seen, 0)
-            .ends_with(&format!("\n\n{}", prompt_todo("Workflow.opt_in")))
+        matches!(first.messages.last(), Some(super_ai::Message::System(said)) if said.content == opt_in)
     );
+    assert_eq!(
+        system_texts(first).len(),
+        2,
+        "the lists, then the confirmation"
+    );
+    for request in &requests {
+        assert_eq!(request.context.system_prompt, first.system_prompt);
+        assert!(!system_prompt(&fixture.seen, 0).contains(&opt_in));
+    }
+    // An ordinary turn brings none; the next workflow turn its own.
+    let confirmations = |request: usize| {
+        system_texts(&requests[request].context)
+            .iter()
+            .filter(|text| **text == opt_in)
+            .count()
+    };
+    assert_eq!(confirmations(1), 1);
+    assert!(matches!(
+        requests[1].context.messages.last(),
+        Some(super_ai::Message::User(_))
+    ));
+    assert_eq!(confirmations(2), 2);
+    assert!(
+        matches!(requests[2].context.messages.last(), Some(super_ai::Message::System(said)) if said.content == opt_in)
+    );
+
+    // The session history holds each as a message of the role `system`.
+    let manager = session.manager.lock().unwrap();
+    let kinds: Vec<String> = manager
+        .entries()
+        .iter()
+        .filter_map(|entry| match entry {
+            crate::SessionEntry::Message {
+                message: AgentMessage::System(system),
+                ..
+            } => Some(system.kind.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        kinds,
+        ["session_lists", "workflow_opt_in", "workflow_opt_in"]
+    );
+    // And a stored session brings them back.
+    let stored = SessionManager::open(manager.session_file().unwrap()).unwrap();
+    let roles: Vec<&str> = stored
+        .build_session_context()
+        .messages
+        .iter()
+        .map(AgentMessage::role)
+        .collect();
+    assert_eq!(
+        roles,
+        [
+            "user",
+            "system",
+            "system",
+            "assistant",
+            "user",
+            "assistant",
+            "user",
+            "system",
+            "assistant"
+        ]
+    );
+}
+
+/// A model that takes no system-role message inside a conversation gets
+/// what the session says in the user role, at the end of the user's
+/// message; the session history is the same.
+#[tokio::test]
+async fn a_model_without_system_messages_gets_them_as_a_user_role_notice() {
+    let fixture = fixture(vec![("main", vec![Some(text("ok")), Some(text("fine"))])]);
+    let session = &fixture.session;
+    session.set_model(model_without_system_messages());
+    session
+        .prompt_with_mode(vec![AgentMessage::user("main")], PromptMode::Workflow)
+        .await;
+    let request = &fixture.seen.of("main")[0].context;
+    assert!(system_texts(request).is_empty());
+    assert_eq!(request.messages.len(), 1);
+    let lists = format!(
+        "{}\n\n{}",
+        crate::agents::type_list_section(&session.agent_type_list()),
+        crate::skills::skill_list_section(&crate::tools::skill::summaries(session)),
+    );
+    assert_eq!(
+        user_text(&request.messages[0]).unwrap(),
+        format!(
+            "main\n\n<system-reminder>\n{lists}\n</system-reminder>\n\n<system-reminder>\n{}\n</system-reminder>",
+            prompt_todo("Workflow.opt_in")
+        )
+    );
+    // The history holds the user's message as typed and the two system
+    // messages; a model that takes them gets them as such from then on.
+    let roles: Vec<&str> = session
+        .manager
+        .lock()
+        .unwrap()
+        .build_session_context()
+        .messages
+        .iter()
+        .map(AgentMessage::role)
+        .collect();
+    assert_eq!(roles, ["user", "system", "system", "assistant"]);
+    session.set_model(model());
+    session.prompt(vec![AgentMessage::user("next")]).await;
+    let request = &fixture.seen.of("main")[1].context;
+    assert_eq!(user_text(&request.messages[0]).as_deref(), Some("main"));
+    assert_eq!(system_texts(request).len(), 2);
 }
 
 const LABELLED: &str = "export const meta = { name: 'labelled', description: 'Two labelled steps' }\n\

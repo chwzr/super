@@ -59,6 +59,9 @@ fn message_texts(entries: &Value) -> Vec<String> {
         .unwrap()
         .iter()
         .filter(|entry| entry["type"] == "message")
+        // What the session tells the model itself (the lists of agent
+        // types and of the skills this machine has) is not listed.
+        .filter(|entry| entry["message"]["role"] != "system")
         .map(|entry| {
             let message = &entry["message"];
             let content = &message["content"];

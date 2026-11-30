@@ -1075,7 +1075,7 @@ impl Session {
             session_file: manager.session_file().map(Path::to_path_buf),
             session_id: manager.session_id().to_string(),
             session_name: manager.session_name(),
-            message_count: manager.build_session_context().messages.len(),
+            message_count: shown_count(&manager.build_session_context().messages),
             tools: self.inner.available_tool_names(),
         }
     }
@@ -1827,7 +1827,7 @@ impl Session {
             "assistantMessages": assistant,
             "toolCalls": tool_calls,
             "toolResults": tool_results,
-            "totalMessages": messages.len(),
+            "totalMessages": shown_count(&messages),
             "tokens": {
                 "input": totals.input,
                 "output": totals.output,
@@ -1900,6 +1900,15 @@ fn settings_queue_mode(mode: QueueMode) -> SettingsQueueMode {
     }
 }
 
+/// How many of `messages` a client shows: all but the system messages,
+/// which are the session's own words to the model.
+fn shown_count(messages: &[AgentMessage]) -> usize {
+    messages
+        .iter()
+        .filter(|message| !matches!(message, AgentMessage::System(_)))
+        .count()
+}
+
 fn message_text(message: &AgentMessage) -> String {
     match message {
         AgentMessage::User(user) => user.content.as_text(),
@@ -1955,6 +1964,16 @@ fn build_tree(manager: &super_coding::SessionManager, parent: Option<&str>) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_message_counts_leave_out_what_the_session_says_itself() {
+        let messages = vec![
+            AgentMessage::user("hi"),
+            AgentMessage::system("session_lists", "the lists"),
+            AgentMessage::user("again"),
+        ];
+        assert_eq!(shown_count(&messages), 2);
+    }
 
     #[test]
     fn queue_mode_names_match_the_settings_file() {

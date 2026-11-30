@@ -65,15 +65,32 @@ pub(crate) fn user_text(message: &Message) -> Option<String> {
     }
 }
 
+/// The text of each system-role message of a request, in their order.
+pub(crate) fn system_texts(context: &Context) -> Vec<String> {
+    context
+        .messages
+        .iter()
+        .filter_map(|message| match message {
+            Message::System(system) => Some(system.content.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The lane of a request: `fork` when the conversation has a fork's first
-/// message, else its first user text.
+/// message, else its first user text, without what the session said after
+/// it for a model that takes no system-role message.
 fn lane_of(context: &Context) -> String {
     let fork = prompt_todo("AgentType.fork.instructions");
     let users: Vec<String> = context.messages.iter().filter_map(user_text).collect();
     if users.iter().any(|text| text.starts_with(&fork)) {
         return "fork".into();
     }
-    users.first().cloned().unwrap_or_default()
+    let first = users.first().cloned().unwrap_or_default();
+    match first.split_once("\n\n<system-reminder>") {
+        Some((typed, _)) => typed.to_string(),
+        None => first,
+    }
 }
 
 /// A provider that answers each lane's requests with its replies in order;
@@ -391,11 +408,12 @@ async fn a_background_agent_is_announced_with_its_report_and_wakes_the_idle_pare
     // The agent started from the instructions of its type and the context
     // of the parent's prompt, not from the parent's prompt.
     let child = &fixture.seen.of("child task")[0];
-    // It may start agents itself, so the agent sections follow.
+    // It may start agents itself, so the agent section follows.
     let system = child.context.system_prompt.clone().unwrap();
-    assert!(
-        system.starts_with(&format!(
-            "{}\nCurrent working directory: {}\n\n{}\n\n{}",
+    assert_eq!(
+        system,
+        format!(
+            "{}\nCurrent working directory: {}\n\n{}",
             prompt_todo("AgentType.general-purpose.instructions"),
             // The prompt names a folder with forward slashes.
             fixture
@@ -405,12 +423,19 @@ async fn a_background_agent_is_announced_with_its_report_and_wakes_the_idle_pare
                 .to_string()
                 .replace('\\', "/"),
             prompt_todo("Agent.system_section"),
-            prompt_todo("Agent.type_list"),
-        )),
+        ),
         "{system}"
     );
     assert!(!system.contains("main prompt"));
-    assert!(child.context.messages.len() == 1);
+    // The types it may start come with its task, in a system message.
+    assert_eq!(child.context.messages.len(), 2);
+    assert_eq!(
+        user_text(&child.context.messages[0]).as_deref(),
+        Some("child task")
+    );
+    let lists = system_texts(&child.context);
+    assert_eq!(lists.len(), 1);
+    assert!(lists[0].starts_with(&prompt_todo("Agent.type_list")));
 }
 
 #[tokio::test]
@@ -745,24 +770,47 @@ async fn a_fork_starts_with_an_exact_copy_of_the_conversation_on_the_parent_mode
     assert_eq!(fork.model, "scripted");
     assert_eq!(fork.context.system_prompt.as_deref(), Some("main prompt"));
     let messages = &fork.context.messages;
-    assert_eq!(messages.len(), 6, "{messages:#?}");
+    let roles: Vec<&str> = messages
+        .iter()
+        .map(|message| match message {
+            Message::User(_) => "user",
+            Message::Assistant(_) => "assistant",
+            Message::ToolResult(_) => "result",
+            Message::System(_) => "system",
+        })
+        .collect();
+    // The copy holds what the session said in system messages too: the
+    // lists that came with the parent's first message.
+    assert_eq!(
+        roles,
+        [
+            "user",
+            "system",
+            "assistant",
+            "result",
+            "assistant",
+            "result",
+            "user"
+        ],
+        "{messages:#?}"
+    );
     assert_eq!(user_text(&messages[0]).as_deref(), Some("main"));
     assert!(
-        matches!(&messages[1], Message::Assistant(assistant) if assistant.tool_calls().any(|call| call.id == "p1"))
+        matches!(&messages[2], Message::Assistant(assistant) if assistant.tool_calls().any(|call| call.id == "p1"))
     );
     assert!(
-        matches!(&messages[2], Message::ToolResult(result) if result.tool_call_id == "p1" && texts(result) == ["Probe done"])
+        matches!(&messages[3], Message::ToolResult(result) if result.tool_call_id == "p1" && texts(result) == ["Probe done"])
     );
     assert!(
-        matches!(&messages[3], Message::Assistant(assistant) if assistant.tool_calls().any(|call| call.id == "call_fork"))
+        matches!(&messages[4], Message::Assistant(assistant) if assistant.tool_calls().any(|call| call.id == "call_fork"))
     );
     // The call that started the fork has no result yet: a stand-in.
     assert!(
-        matches!(&messages[4], Message::ToolResult(result) if result.tool_call_id == "call_fork"
+        matches!(&messages[5], Message::ToolResult(result) if result.tool_call_id == "call_fork"
             && texts(result) == [prompt_todo("AgentType.fork.pending_result")])
     );
     assert_eq!(
-        user_text(&messages[5]).unwrap(),
+        user_text(&messages[6]).unwrap(),
         format!("{}\nfork task", prompt_todo("AgentType.fork.instructions"))
     );
     let main = fixture.seen.of("main");
@@ -845,11 +893,20 @@ async fn definition_files_add_types_with_their_instructions_model_and_effort() {
     assert_eq!(list[4].description, "Reviews a diff");
 
     session.prompt(vec![AgentMessage::user("main")]).await;
-    // The model is told of the types in the slot of the type list.
+    // The model is told of the types in the slot of the type list, in a
+    // system message after the user's first message.
     let main = fixture.seen.of("main");
     let system = main[0].context.system_prompt.clone().unwrap();
-    assert!(system.contains(&crate::agents::type_list_section(&list)));
     assert!(system.contains(&prompt_todo("Agent.system_section")));
+    assert!(!system.contains(&prompt_todo("Agent.type_list")));
+    assert_eq!(
+        user_text(&main[0].context.messages[0]).as_deref(),
+        Some("main")
+    );
+    assert!(
+        matches!(&main[0].context.messages[1], Message::System(lists)
+            if lists.content.starts_with(&crate::agents::type_list_section(&list)))
+    );
 
     let review = &fixture.seen.of("review task")[0];
     assert_eq!(review.model, thinking.id);
@@ -1181,15 +1238,17 @@ async fn a_message_to_a_finished_agent_resumes_it_in_the_background() {
     assert!(notice.contains(&format!("<task-id>{}</task-id>", agent.id)));
     assert!(notice.contains("<tool-use-id>call_2</tool-use-id>"));
     assert!(notice.contains("<result>second report</result>"));
-    // The resumed run carried on the conversation it had.
+    // The resumed run carried on the conversation it had: its task with
+    // the lists, its report, and the message.
     let second = &fixture.seen.of("child task")[1];
     let messages = &second.context.messages;
-    assert_eq!(messages.len(), 3);
+    assert_eq!(messages.len(), 4);
+    assert!(matches!(&messages[1], Message::System(_)));
     assert!(
-        matches!(&messages[1], Message::Assistant(assistant) if assistant.text() == "first report")
+        matches!(&messages[2], Message::Assistant(assistant) if assistant.text() == "first report")
     );
     assert!(
-        user_text(&messages[2])
+        user_text(&messages[3])
             .unwrap()
             .contains("<message>now the tests</message>")
     );

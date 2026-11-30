@@ -159,9 +159,10 @@ pub const REMOTE_SESSION_REFUSAL: &str =
 /// What one submitted user turn asked for.
 ///
 /// Workflow mode is explicit and local to the prompt invocation: the user
-/// asked for the task to run as a dynamic workflow, and the turn's requests
-/// say so (the placeholder `Workflow.opt_in`). The `Workflow` tool itself is
-/// offered with every request while dynamic workflows are on.
+/// asked for the task to run as a dynamic workflow, and a system message
+/// right after the prompt says so (the placeholder `Workflow.opt_in`, see
+/// [`crate::system_messages`]). The `Workflow` tool itself is offered with
+/// every request while dynamic workflows are on.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum PromptMode {
     #[default]
@@ -1825,7 +1826,7 @@ impl AgentSession {
     /// queue modes release them, become the turn's prompts.
     async fn run_queued(self: Arc<Self>) -> bool {
         let settings = self.settings();
-        let (prompts, mode) = {
+        let prompts = {
             let mut running = self.running.lock().unwrap();
             if *running || self.is_remote() {
                 return false;
@@ -1838,22 +1839,11 @@ impl AgentSession {
                 return false;
             }
             *running = true;
-            let mode = if entries
-                .iter()
-                .any(|entry| !entry.starts_turn && entry.mode == PromptMode::Workflow)
-            {
-                PromptMode::Workflow
-            } else {
-                PromptMode::Ordinary
-            };
-            (
-                entries.into_iter().map(|entry| entry.message).collect(),
-                mode,
-            )
+            entries
         };
         self.emit_queues();
         self.cache_warm_cancel.lock().unwrap().cancel();
-        self.run_claimed(prompts, mode, true).await;
+        self.run_claimed(prompts, true).await;
         true
     }
 
@@ -2045,11 +2035,7 @@ impl AgentSession {
             .flatten()
     }
 
-    fn loop_config(
-        &self,
-        session_arc: &Arc<Self>,
-        active_prompt_mode: Arc<Mutex<PromptMode>>,
-    ) -> AgentLoopConfig {
+    fn loop_config(&self, session_arc: &Arc<Self>) -> AgentLoopConfig {
         let mut config = AgentLoopConfig::new(self.model());
         config.thinking_level = self.thinking_level();
         config.fast_mode = self.fast_mode();
@@ -2078,20 +2064,20 @@ impl AgentSession {
         }));
 
         let steering = self.steering.clone();
-        let steering_for_mode = self.steering.clone();
+        let steering_for_lease = self.steering.clone();
         let steering_mode = settings.steering_mode;
         let session_for_queues = session_arc.clone();
         config.get_steering_messages = Some(Arc::new(move || {
-            let drained = drain_queue(&steering, steering_mode);
+            let drained = session_for_queues.delivered(drain_entries(&steering, steering_mode));
             session_for_queues.emit_queues();
             Box::pin(async move { drained })
         }));
         let follow_up = self.follow_up.clone();
-        let follow_up_for_mode = self.follow_up.clone();
+        let follow_up_for_lease = self.follow_up.clone();
         let follow_up_mode = settings.follow_up_mode;
         let session_for_queues = session_arc.clone();
         config.get_follow_up_messages = Some(Arc::new(move || {
-            let drained = drain_queue(&follow_up, follow_up_mode);
+            let drained = session_for_queues.delivered(drain_entries(&follow_up, follow_up_mode));
             session_for_queues.emit_queues();
             Box::pin(async move { drained })
         }));
@@ -2103,11 +2089,9 @@ impl AgentSession {
         }));
         let session_for_reasoning = session_arc.clone();
         let reasoning_for_generation = reasoning_run.clone();
-        let prompt_mode_for_reasoning = active_prompt_mode.clone();
         config.prepare_generation = Some(Arc::new(move |current_effort| {
             let session = session_for_reasoning.clone();
             let reasoning_run = reasoning_for_generation.clone();
-            let active_prompt_mode = prompt_mode_for_reasoning.clone();
             Box::pin(async move {
                 let settings = session.settings();
                 let context_file_changed = session.sync_context_file();
@@ -2123,7 +2107,7 @@ impl AgentSession {
                     context: (model_changed
                         || context_file_changed
                         || settings.experimental_context_file)
-                        .then(|| session.build_context_for(*active_prompt_mode.lock().unwrap())),
+                        .then(|| session.build_context()),
                     model: model_changed.then(|| model.clone()),
                     thinking_level: Some(saved_effort),
                     fast_mode: Some(session.fast_mode()),
@@ -2181,8 +2165,7 @@ impl AgentSession {
                     || session.settings().reasoning_effort.mode != ReasoningEffortMode::Jev
                 {
                     reasoning_run.lock().unwrap().lease.clear();
-                    update.context =
-                        Some(session.build_context_for(*active_prompt_mode.lock().unwrap()));
+                    update.context = Some(session.build_context());
                     update.model = Some(latest_model);
                     update.thinking_level = Some(latest_effort);
                     return Some(update);
@@ -2225,34 +2208,18 @@ impl AgentSession {
             let tool_failed = turn.tool_results.iter().any(|result| result.is_error);
             let will_continue = turn.will_continue;
             let session = session_for_compaction.clone();
-            let active_prompt_mode = active_prompt_mode.clone();
-            let steering_for_mode = steering_for_mode.clone();
-            let follow_up_for_mode = follow_up_for_mode.clone();
+            let steering_for_lease = steering_for_lease.clone();
+            let follow_up_for_lease = follow_up_for_lease.clone();
             let reasoning_run = reasoning_run.clone();
             Box::pin(async move {
-                let has_queued_user_input = !steering_for_mode.lock().unwrap().is_empty()
-                    || (!will_continue && !follow_up_for_mode.lock().unwrap().is_empty());
-                let queued_mode = queued_mode(&steering_for_mode, steering_mode)
-                    .or_else(|| queued_mode(&follow_up_for_mode, follow_up_mode));
-                let mode_changed = {
-                    let mut active = active_prompt_mode.lock().unwrap();
-                    let before = *active;
-                    if let Some(queued_mode) = queued_mode {
-                        *active = queued_mode;
-                    } else if *active == PromptMode::Workflow && !has_tool_results {
-                        // A workflow turn remains active across its tool call.
-                        // Its final assistant response has no tool results, so
-                        // the next queued or follow-up turn is ordinary again.
-                        *active = PromptMode::Ordinary;
-                    }
-                    before != *active
-                };
+                let has_queued_user_input = !steering_for_lease.lock().unwrap().is_empty()
+                    || (!will_continue && !follow_up_for_lease.lock().unwrap().is_empty());
 
                 let context_file_changed = session.sync_context_file();
                 let moved = session
                     .context_stale
                     .swap(false, std::sync::atomic::Ordering::SeqCst);
-                let mut context_changed = mode_changed || context_file_changed || moved;
+                let mut context_changed = context_file_changed || moved;
                 if has_tool_results {
                     let settings = session.settings();
                     let cancel = session.cancel.lock().unwrap().clone();
@@ -2275,7 +2242,13 @@ impl AgentSession {
                     if let Some(revision_before) = revision_before {
                         session.compact(None, true).await;
                         let revision_after = session.manager.lock().unwrap().context_revision();
-                        context_changed |= revision_after != revision_before;
+                        if revision_after != revision_before {
+                            context_changed = true;
+                            // The lists may have gone into the summary, and
+                            // the run goes on: say them again after the
+                            // tool results it goes on from.
+                            session.say_lists_again();
+                        }
                     }
                 }
 
@@ -2288,8 +2261,7 @@ impl AgentSession {
                 }
 
                 Some(TurnUpdate {
-                    context: context_changed
-                        .then(|| session.build_context_for(*active_prompt_mode.lock().unwrap())),
+                    context: context_changed.then(|| session.build_context()),
                     fast_mode: Some(session.fast_mode()),
                     ..Default::default()
                 })
@@ -2351,11 +2323,12 @@ impl AgentSession {
         }
     }
 
+    /// What a request is built from: the system prompt, the conversation and
+    /// the tools. The prompt holds nothing that changes from turn to turn:
+    /// the lists of agent types and skills and the confirmation of a
+    /// workflow turn are messages of the conversation
+    /// ([`crate::system_messages`]).
     fn build_context(&self) -> AgentContext {
-        self.build_context_for(PromptMode::Ordinary)
-    }
-
-    fn build_context_for(&self, prompt_mode: PromptMode) -> AgentContext {
         let model = self.model();
         let manager = self.manager.lock().unwrap();
         let (openai_responses_input, messages) = if !self.settings().experimental_context_file
@@ -2404,25 +2377,6 @@ impl AgentSession {
             system_prompt.push_str(&super_agent::placeholder::prompt_todo(
                 "Agent.system_section",
             ));
-            system_prompt.push_str("\n\n");
-            system_prompt.push_str(&crate::agents::type_list_section(&self.agent_type_list()));
-        }
-        // The advanced mode lists the skills for its `Skill` tool here; the
-        // basic mode's prompt lists them with their files.
-        if tools.iter().any(|tool| tool.name() == "Skill") {
-            let list = crate::skills::skill_list_section(&crate::tools::skill::summaries(self));
-            if !list.is_empty() {
-                system_prompt.push_str("\n\n");
-                system_prompt.push_str(&list);
-            }
-        }
-        // The user asked for this turn to run as a dynamic workflow.
-        if prompt_mode == PromptMode::Workflow
-            && self.workflows_enabled()
-            && tools.iter().any(|tool| tool.name() == "Workflow")
-        {
-            system_prompt.push_str("\n\n");
-            system_prompt.push_str(&super_agent::placeholder::prompt_todo("Workflow.opt_in"));
         }
         AgentContext {
             system_prompt,
@@ -2430,6 +2384,100 @@ impl AgentSession {
             messages,
             tools,
         }
+    }
+
+    /// The lists the model needs beside its tools, as the session has them
+    /// now: the agent types while it offers `Agent`, then the skills while
+    /// it offers `Skill`. Empty when it has neither list. The basic mode
+    /// has none: its prompt lists the skills with their files.
+    fn session_lists_text(&self) -> String {
+        let tools = self.tools.lock().unwrap().clone();
+        let mut lists = Vec::new();
+        if self.subagents_enabled() && tools.iter().any(|tool| tool.name() == "Agent") {
+            lists.push(crate::agents::type_list_section(&self.agent_type_list()));
+        }
+        if tools.iter().any(|tool| tool.name() == "Skill") {
+            let skills = crate::skills::skill_list_section(&crate::tools::skill::summaries(self));
+            if !skills.is_empty() {
+                lists.push(skills);
+            }
+        }
+        lists.join("\n\n")
+    }
+
+    /// The system message with the lists, when the conversation does not
+    /// hold them as they are now: it is new, a list changed (a skill came,
+    /// a setting switched the agents on), or a compaction or a move to
+    /// another branch took the message out of the context.
+    fn due_session_lists(&self) -> Option<AgentMessage> {
+        let text = self.session_lists_text();
+        if text.is_empty() {
+            return None;
+        }
+        let manager = self.manager.lock().unwrap();
+        let held = manager
+            .context_messages()
+            .into_iter()
+            .rev()
+            .find_map(|message| {
+                crate::system_messages::text_of(message, crate::system_messages::SESSION_LISTS)
+            });
+        (held != Some(text.as_str())).then(|| crate::system_messages::session_lists(text))
+    }
+
+    /// Put the lists into the conversation again in the middle of a run,
+    /// when a compaction took them out of the context. The message follows
+    /// the tool results the run goes on from; clients hear of it as of any
+    /// message.
+    fn say_lists_again(&self) {
+        let Some(message) = self.due_session_lists() else {
+            return;
+        };
+        if self
+            .manager
+            .lock()
+            .unwrap()
+            .append_message(message.clone())
+            .is_err()
+        {
+            return;
+        }
+        (self.sink)(SessionEvent::Agent(Box::new(AgentEvent::MessageStart {
+            message: message.clone(),
+        })));
+        (self.sink)(SessionEvent::Agent(Box::new(AgentEvent::MessageEnd {
+            message,
+        })));
+    }
+
+    /// What enters the conversation when `entries` are delivered: each
+    /// entry, and after them what the session has to say with them in system
+    /// messages ([`crate::system_messages`]): the lists when the
+    /// conversation does not hold them as they are now, and the
+    /// confirmation when one of the messages asked for a workflow turn.
+    /// System messages come last, so that the model's answer follows them.
+    fn delivered(&self, entries: Vec<QueuedPrompt>) -> Vec<AgentMessage> {
+        if entries.is_empty() {
+            return Vec::new();
+        }
+        let asks_for_workflow = entries
+            .iter()
+            .any(|entry| !entry.starts_turn && entry.mode == PromptMode::Workflow);
+        let mut messages: Vec<AgentMessage> =
+            entries.into_iter().map(|entry| entry.message).collect();
+        messages.extend(self.due_session_lists());
+        if asks_for_workflow
+            && self.workflows_enabled()
+            && self
+                .tools
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|tool| tool.name() == "Workflow")
+        {
+            messages.push(crate::system_messages::workflow_opt_in());
+        }
+        messages
     }
 
     /// A child session for a workflow agent or a loop: the parent's system
@@ -2947,7 +2995,7 @@ impl AgentSession {
         let mut usage = Usage::default();
         let mut budget = max_tokens;
         let assistant = loop {
-            let mut config = self.loop_config(self, Arc::new(Mutex::new(PromptMode::Ordinary)));
+            let mut config = self.loop_config(self);
             config.thinking_level = ThinkingLevel::Off;
             config.max_tokens = Some(budget);
             config.session_id = Some(format!("ephemeral-{}", uuid::Uuid::new_v4()));
@@ -3139,24 +3187,31 @@ impl AgentSession {
             }
             *running = true;
         }
-        self.run_claimed(prompts, prompt_mode, false).await;
+        let prompts = prompts
+            .into_iter()
+            .map(|message| QueuedPrompt {
+                message,
+                mode: prompt_mode,
+                starts_turn: false,
+            })
+            .collect();
+        self.run_claimed(prompts, false).await;
     }
 
-    /// Run `prompts` once this caller holds the `running` flag. `announce`
-    /// delivers them through the loop's message events, which records them
-    /// and shows them to clients: entries the session queued itself. A
-    /// prompt the caller submitted is recorded here and shown by the caller.
-    async fn run_claimed(
-        self: &Arc<Self>,
-        prompts: Vec<AgentMessage>,
-        prompt_mode: PromptMode,
-        announce: bool,
-    ) {
+    /// Run `prompts` once this caller holds the `running` flag. They enter
+    /// the conversation as [`AgentSession::delivered`] makes them: followed
+    /// by what the session says with them in system messages. `announce`
+    /// delivers them through
+    /// the loop's message events, which records them and shows them to
+    /// clients: entries the session queued itself. A prompt the caller
+    /// submitted is recorded here and shown by the caller.
+    async fn run_claimed(self: &Arc<Self>, prompts: Vec<QueuedPrompt>, announce: bool) {
         let cancel = {
             let mut guard = self.cancel.lock().unwrap();
             *guard = CancellationToken::new();
             guard.clone()
         };
+        let prompts = self.delivered(prompts);
 
         // Persist prompts and run.
         if !announce {
@@ -3172,9 +3227,8 @@ impl AgentSession {
             (session.sink)(SessionEvent::Agent(Box::new(event)));
         });
 
-        let active_prompt_mode = Arc::new(Mutex::new(prompt_mode));
-        let mut config = self.loop_config(self, active_prompt_mode.clone());
-        let mut context = self.build_context_for(prompt_mode);
+        let mut config = self.loop_config(self);
+        let mut context = self.build_context();
         // Persisted prompts are in the context already, so the run is a
         // continuation without a second prompt list; announced ones are
         // handed to the loop, which records them as it delivers them.
@@ -3234,7 +3288,7 @@ impl AgentSession {
                     _ = tokio::time::sleep(std::time::Duration::from_millis(delay)) => {}
                     _ = cancel.cancelled() => break,
                 }
-                context = self.build_context_for(*active_prompt_mode.lock().unwrap());
+                context = self.build_context();
                 // Drop the trailing error assistant message from context.
                 while matches!(
                     context.messages.last(),
@@ -3288,6 +3342,7 @@ impl AgentSession {
                     }
                     AgentMessage::ToolResult(_)
                     | AgentMessage::User(_)
+                    | AgentMessage::System(_)
                     | AgentMessage::Custom(_) => true,
                     _ => false,
                 };
@@ -3757,13 +3812,6 @@ fn transcript_excerpt(messages: &[AgentMessage], max_messages: usize, max_chars:
     format!("[earlier text omitted]\n{tail}")
 }
 
-fn drain_queue(queue: &Arc<Mutex<VecDeque<QueuedPrompt>>>, mode: QueueMode) -> Vec<AgentMessage> {
-    drain_entries(queue, mode)
-        .into_iter()
-        .map(|prompt| prompt.message)
-        .collect()
-}
-
 /// What the next step takes of `queue`. `mode` paces what the user queued:
 /// one message a step with `OneAtATime`. The entries the session queued
 /// itself (notices, monitor events, messages from agents) are not paced:
@@ -3787,27 +3835,6 @@ fn drain_entries(queue: &Arc<Mutex<VecDeque<QueuedPrompt>>>, mode: QueueMode) ->
             *q = kept;
             taken
         }
-    }
-}
-
-/// The prompt mode the next queued input asks for. Entries the session
-/// queued itself keep the mode that is active.
-fn queued_mode(queue: &Arc<Mutex<VecDeque<QueuedPrompt>>>, mode: QueueMode) -> Option<PromptMode> {
-    let queue = queue.lock().unwrap();
-    match mode {
-        QueueMode::All => {
-            let typed: Vec<&QueuedPrompt> =
-                queue.iter().filter(|prompt| !prompt.starts_turn).collect();
-            typed
-                .iter()
-                .any(|prompt| prompt.mode == PromptMode::Workflow)
-                .then_some(PromptMode::Workflow)
-                .or_else(|| (!typed.is_empty()).then_some(PromptMode::Ordinary))
-        }
-        QueueMode::OneAtATime => queue
-            .iter()
-            .find(|prompt| !prompt.starts_turn)
-            .map(|prompt| prompt.mode),
     }
 }
 
@@ -4424,6 +4451,34 @@ mod ephemeral_tests {
         )
     }
 
+    /// A message a user submitted, as a queue or a prompt hands it on.
+    fn submitted(text: &str, mode: PromptMode) -> QueuedPrompt {
+        QueuedPrompt {
+            message: AgentMessage::user(text),
+            mode,
+            starts_turn: false,
+        }
+    }
+
+    /// Each delivered message as its role, and for a system message its
+    /// kind.
+    fn kinds(messages: &[AgentMessage]) -> Vec<String> {
+        messages
+            .iter()
+            .map(|message| match message {
+                AgentMessage::System(system) => format!("system:{}", system.kind),
+                other => other.role().to_string(),
+            })
+            .collect()
+    }
+
+    fn system_text(messages: &[AgentMessage], kind: &str) -> Option<String> {
+        messages
+            .iter()
+            .find_map(|message| crate::system_messages::text_of(message, kind))
+            .map(str::to_string)
+    }
+
     #[test]
     fn cursor_native_shell_receives_registered_shell_instructions() {
         let session = settings_test_session(Settings::default(), false);
@@ -4490,8 +4545,15 @@ mod ephemeral_tests {
                 "Skill"
             ]
         );
+        // The prompt has the section and stays the same from turn to turn;
+        // the list of agent types comes with the conversation.
         let prompt = session.build_context().system_prompt;
-        assert!(prompt.starts_with(&format!("root prompt\n\n{section}\n\n{type_list}\n")));
+        assert_eq!(prompt, format!("root prompt\n\n{section}"));
+        assert!(
+            session
+                .session_lists_text()
+                .starts_with(&format!("{type_list}\n<agent-types>\n"))
+        );
 
         enabled.workflows.enabled = false;
         session.update_settings(enabled.clone());
@@ -4527,14 +4589,17 @@ mod ephemeral_tests {
             session.prompt_mode_for("run a dynamic workflow for this task"),
             PromptMode::Ordinary
         );
-        let prompt = session
-            .build_context_for(PromptMode::Workflow)
-            .system_prompt;
+        let prompt = session.build_context().system_prompt;
         assert!(!prompt.contains(&super_agent::placeholder::prompt_todo(
             "Agent.system_section"
         )));
-        assert!(!prompt.contains(&super_agent::placeholder::prompt_todo("Workflow.opt_in")));
-        assert!(!prompt.contains(&super_agent::placeholder::prompt_todo("Skill.list")));
+        // Nor does a message bring a list or a confirmation.
+        assert!(session.session_lists_text().is_empty());
+        let delivered = session.delivered(vec![submitted(
+            "run a dynamic workflow for this task",
+            PromptMode::Workflow,
+        )]);
+        assert_eq!(kinds(&delivered), ["user"]);
 
         // The same switches count again in the advanced mode.
         let mut advanced = session.settings();
@@ -4652,17 +4717,27 @@ mod ephemeral_tests {
         let opt_in = super_agent::placeholder::prompt_todo("Workflow.opt_in");
 
         // An ordinary turn has the tool too; the guide is a skill the model
-        // loads, not a part of the prompt.
+        // loads, not a part of the prompt. The prompt holds neither the
+        // list of skills nor the confirmation of a workflow turn.
         assert!(session.available_tool_names().contains(&"Workflow".into()));
-        let ordinary = session.build_context();
-        assert!(ordinary.tools.iter().any(|tool| tool.name() == "Workflow"));
+        let context = session.build_context();
+        assert!(context.tools.iter().any(|tool| tool.name() == "Workflow"));
+        assert!(!context.system_prompt.contains("Writing a dynamic workflow"));
+        assert!(!context.system_prompt.contains(&opt_in));
         assert!(
-            !ordinary
+            !context
                 .system_prompt
-                .contains("Writing a dynamic workflow")
+                .contains(&super_agent::placeholder::prompt_todo("Skill.list"))
         );
-        assert!(!ordinary.system_prompt.contains(&opt_in));
-        assert!(ordinary.system_prompt.contains(&format!(
+        // The lists come with the message, in a system message.
+        let ordinary = session.delivered(vec![submitted(
+            "fix this small function",
+            PromptMode::Ordinary,
+        )]);
+        assert_eq!(kinds(&ordinary), ["user", "system:session_lists"]);
+        let lists = system_text(&ordinary, crate::system_messages::SESSION_LISTS).unwrap();
+        assert!(lists.starts_with(&super_agent::placeholder::prompt_todo("Agent.type_list")));
+        assert!(lists.contains(&format!(
             "{}\n<available_skills>\n  <skill>\n    <name>workflow-authoring</name>",
             super_agent::placeholder::prompt_todo("Skill.list")
         )));
@@ -4675,19 +4750,76 @@ mod ephemeral_tests {
             session.prompt_mode_for("fix this small function"),
             PromptMode::Ordinary
         );
-        // A turn the user asked to run as a workflow says so, and offers the
-        // same tools.
-        let asked = session.build_context_for(PromptMode::Workflow);
-        assert!(asked.system_prompt.ends_with(&format!("\n\n{opt_in}")));
-        assert!(!asked.system_prompt.contains("Writing a dynamic workflow"));
-        let names = |context: &AgentContext| -> Vec<String> {
-            context
-                .tools
-                .iter()
-                .map(|tool| tool.name().to_string())
-                .collect()
+        // A turn the user asked to run as a workflow says so in a system
+        // message after the user's, the last one before the answer.
+        let asked = session.delivered(vec![submitted(
+            "run a dynamic workflow for this task",
+            PromptMode::Workflow,
+        )]);
+        assert_eq!(
+            kinds(&asked),
+            ["user", "system:session_lists", "system:workflow_opt_in"]
+        );
+        assert_eq!(
+            system_text(&asked, crate::system_messages::WORKFLOW_OPT_IN),
+            Some(opt_in)
+        );
+        // The prompt and the tools are those of an ordinary turn.
+        assert_eq!(session.build_context().system_prompt, context.system_prompt);
+    }
+
+    #[test]
+    fn the_lists_come_once_and_again_when_they_change_or_leave_the_context() {
+        let mut settings = Settings::default();
+        settings.subagents.enabled = true;
+        let session = settings_test_session(settings, true);
+        let deliver = |text: &str| {
+            let delivered = session.delivered(vec![submitted(text, PromptMode::Ordinary)]);
+            let mut manager = session.manager.lock().unwrap();
+            for message in &delivered {
+                manager.append_message(message.clone()).unwrap();
+            }
+            kinds(&delivered)
         };
-        assert_eq!(names(&asked), names(&ordinary));
+        // With the first message of the conversation, and not with the
+        // next ones.
+        assert_eq!(deliver("first"), ["user", "system:session_lists"]);
+        assert_eq!(deliver("second"), ["user"]);
+
+        // A list that changed is said again: here the skills go with the
+        // workflow tool.
+        let mut changed = session.settings();
+        changed.workflows.enabled = false;
+        session.update_settings(changed);
+        assert_eq!(deliver("third"), ["user", "system:session_lists"]);
+        assert_eq!(deliver("fourth"), ["user"]);
+
+        // A compaction that kept none of the messages took the lists out
+        // of the context.
+        session
+            .manager
+            .lock()
+            .unwrap()
+            .append_compaction("summary".into(), 10, Vec::new(), None, None)
+            .unwrap();
+        assert_eq!(deliver("fifth"), ["user", "system:session_lists"]);
+
+        // A notice the session queued itself brings them too when they are
+        // missing, and is not taken for something a user typed.
+        session
+            .manager
+            .lock()
+            .unwrap()
+            .append_compaction("summary".into(), 10, Vec::new(), None, None)
+            .unwrap();
+        let delivered = session.delivered(vec![QueuedPrompt {
+            message: AgentMessage::user("/a notice"),
+            mode: PromptMode::Ordinary,
+            starts_turn: true,
+        }]);
+        assert_eq!(kinds(&delivered), ["user", "system:session_lists"]);
+        // Nothing to deliver, nothing to say.
+        assert!(session.delivered(Vec::new()).is_empty());
     }
 
     #[test]
@@ -4697,12 +4829,11 @@ mod ephemeral_tests {
         let session = settings_test_session(Settings::default(), true);
         assert!(!session.workflows_enabled());
         assert!(!session.available_tool_names().contains(&"Workflow".into()));
-        assert!(
-            !session
-                .build_context_for(PromptMode::Workflow)
-                .system_prompt
-                .contains(&super_agent::placeholder::prompt_todo("Workflow.opt_in"))
-        );
+        let asked = session.delivered(vec![submitted(
+            "run a dynamic workflow",
+            PromptMode::Workflow,
+        )]);
+        assert_eq!(kinds(&asked), ["user"]);
 
         let mut settings = session.settings();
         settings.subagents.enabled = true;
@@ -4732,15 +4863,44 @@ mod ephemeral_tests {
             },
         ])));
 
+        let modes = |entries: Vec<QueuedPrompt>| -> Vec<PromptMode> {
+            entries.iter().map(|entry| entry.mode).collect()
+        };
         assert_eq!(
-            queued_mode(&queue, QueueMode::OneAtATime),
-            Some(PromptMode::Ordinary)
+            modes(drain_entries(&queue, QueueMode::OneAtATime)),
+            [PromptMode::Ordinary]
         );
-        assert_eq!(drain_queue(&queue, QueueMode::OneAtATime).len(), 1);
         assert_eq!(
-            queued_mode(&queue, QueueMode::OneAtATime),
-            Some(PromptMode::Workflow)
+            modes(drain_entries(&queue, QueueMode::OneAtATime)),
+            [PromptMode::Workflow]
         );
+    }
+
+    #[test]
+    fn a_queued_workflow_prompt_brings_its_confirmation_when_it_is_delivered() {
+        let mut settings = Settings::default();
+        settings.subagents.enabled = true;
+        settings.steering_mode = QueueMode::OneAtATime;
+        let session = settings_test_session(settings, true);
+        session.queue_steering(AgentMessage::user("an ordinary one"));
+        session.queue_steering_with_mode(
+            AgentMessage::user("run a dynamic workflow"),
+            PromptMode::Workflow,
+        );
+        let step = || {
+            let delivered =
+                session.delivered(drain_entries(&session.steering, QueueMode::OneAtATime));
+            let mut manager = session.manager.lock().unwrap();
+            for message in &delivered {
+                manager.append_message(message.clone()).unwrap();
+            }
+            kinds(&delivered)
+        };
+        // The first step takes the ordinary message, with the lists; the
+        // confirmation waits for the message that asked for a workflow.
+        assert_eq!(step(), ["user", "system:session_lists"]);
+        assert_eq!(step(), ["user", "system:workflow_opt_in"]);
+        assert!(step().is_empty());
     }
 
     #[test]
@@ -4761,10 +4921,10 @@ mod ephemeral_tests {
             entry("workflow 2", false),
             entry("notice 3", true),
         ])));
-        let texts = |messages: Vec<AgentMessage>| -> Vec<String> {
-            messages
+        let texts = |entries: Vec<QueuedPrompt>| -> Vec<String> {
+            entries
                 .iter()
-                .map(|message| match message {
+                .map(|entry| match &entry.message {
                     AgentMessage::User(user) => user.content.as_text(),
                     _ => String::new(),
                 })
@@ -4774,28 +4934,25 @@ mod ephemeral_tests {
         // The user's messages come one a step; the session's own entries
         // all go with the next step.
         assert_eq!(
-            texts(drain_queue(&queue, QueueMode::OneAtATime)),
+            texts(drain_entries(&queue, QueueMode::OneAtATime)),
             ["notice 1", "typed 1", "notice 2", "notice 3"]
         );
-        assert_eq!(
-            queued_mode(&queue, QueueMode::OneAtATime),
-            Some(PromptMode::Workflow)
-        );
-        assert_eq!(
-            texts(drain_queue(&queue, QueueMode::OneAtATime)),
-            ["workflow 2"]
-        );
+        // The user's next message keeps the mode it was queued with.
+        let next = drain_entries(&queue, QueueMode::OneAtATime);
+        assert_eq!(next.len(), 1);
+        assert_eq!(next[0].mode, PromptMode::Workflow);
+        assert_eq!(texts(next), ["workflow 2"]);
         assert!(queue.lock().unwrap().is_empty());
 
-        // A notice queued before a user's message does not hide its mode.
+        // A notice queued before a user's message goes with it and does
+        // not hide its mode.
         queue
             .lock()
             .unwrap()
             .extend([entry("notice 4", true), entry("workflow 3", false)]);
-        assert_eq!(
-            queued_mode(&queue, QueueMode::OneAtATime),
-            Some(PromptMode::Workflow)
-        );
+        let step = drain_entries(&queue, QueueMode::OneAtATime);
+        assert_eq!(step[1].mode, PromptMode::Workflow);
+        assert_eq!(texts(step), ["notice 4", "workflow 3"]);
     }
 
     #[test]
@@ -4910,10 +5067,10 @@ mod ephemeral_tests {
     #[test]
     #[ignore = "release-mode performance benchmark"]
     fn benchmark_performance_workflow_tool_exposure() {
-        // The `Workflow` tool and the skill list are part of every request
-        // while dynamic workflows are on. The disarmed session is the
-        // baseline; the armed one adds the section that says the user asked
-        // for a workflow.
+        // The `Workflow` tool is part of every request while dynamic
+        // workflows are on, and the lists come with the first message. The
+        // disarmed session is the baseline; the armed one adds the message
+        // that says the user asked for a workflow.
         let registry = Registry::from_builtin();
         let model = registry.all().first().expect("built-in model").clone();
         let tools = benchmark_tools();
@@ -4947,8 +5104,18 @@ mod ephemeral_tests {
                 "empty_session_subagents_on_workflow_disarmed",
                 "empty_session_subagents_on_workflow_armed",
             ),
-            || ordinary.build_context_for(PromptMode::Ordinary),
-            || workflow.build_context_for(PromptMode::Workflow),
+            || {
+                (
+                    ordinary.delivered(vec![submitted("task", PromptMode::Ordinary)]),
+                    ordinary.build_context(),
+                )
+            },
+            || {
+                (
+                    workflow.delivered(vec![submitted("task", PromptMode::Workflow)]),
+                    workflow.build_context(),
+                )
+            },
         );
     }
 

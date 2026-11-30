@@ -17,6 +17,9 @@ use super_ai::{
 };
 use tokio_util::sync::CancellationToken;
 
+/// The scripted model. It takes system-role messages inside a
+/// conversation, so a request shows what the session said in them apart
+/// from what the user wrote.
 pub(crate) fn model() -> Model {
     Model {
         id: "scripted".into(),
@@ -30,10 +33,23 @@ pub(crate) fn model() -> Model {
         prompt_cache: None,
         context_window: 100_000,
         max_tokens: 1_000,
-        compat: None,
+        compat: Some(super_ai::OpenAICompat {
+            supports_mid_convo_system_messages: Some(true),
+            ..Default::default()
+        }),
         thinking_level_map: BTreeMap::new(),
         headers: BTreeMap::new(),
         sampling_params: Default::default(),
+    }
+}
+
+/// A scripted model that takes no system-role message inside a
+/// conversation.
+pub(crate) fn model_without_system_messages() -> Model {
+    Model {
+        id: "scripted-plain".into(),
+        compat: None,
+        ..model()
     }
 }
 

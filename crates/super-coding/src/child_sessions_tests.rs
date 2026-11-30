@@ -213,14 +213,16 @@ async fn a_session_loaded_again_rebuilds_its_agents_and_resumes_one_from_its_tra
     assert!(notice.contains(&format!("<task-id>{}</task-id>", work.id)));
     assert!(notice.contains("<tool-use-id>call_3</tool-use-id>"));
     assert!(notice.contains("<result>second report</result>"));
+    // The stored transcript holds the system message with the lists too.
     let resumed = &seen.of("child task")[1];
     let messages = &resumed.context.messages;
-    assert_eq!(messages.len(), 3);
+    assert_eq!(messages.len(), 4);
+    assert!(matches!(&messages[1], Message::System(_)));
     assert!(
-        matches!(&messages[1], Message::Assistant(assistant) if assistant.text() == "first report")
+        matches!(&messages[2], Message::Assistant(assistant) if assistant.text() == "first report")
     );
     assert!(
-        user_text(&messages[2])
+        user_text(&messages[3])
             .unwrap()
             .contains("<message>now the tests</message>")
     );
@@ -239,7 +241,8 @@ async fn a_session_loaded_again_rebuilds_its_agents_and_resumes_one_from_its_tra
     assert_eq!(loaded.manager.lock().unwrap().session_id(), work_session_id);
     let transcript = SessionManager::open(work.session_file.as_ref().unwrap()).unwrap();
     assert_eq!(transcript.session_id(), work_session_id);
-    assert_eq!(transcript.build_session_context().messages.len(), 4);
+    // Its task, the lists, its report, the message and the second report.
+    assert_eq!(transcript.build_session_context().messages.len(), 5);
     let runs = transcript
         .entries()
         .iter()
