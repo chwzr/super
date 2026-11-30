@@ -294,6 +294,36 @@ async fn a_worktree_without_a_name_gets_one_and_fresh_falls_back_to_head_without
     assert_eq!(run(root, &["status", "--porcelain"]), "");
 }
 
+/// A name with `/` makes one folder and one branch, with `+` where the name
+/// has `/`, and the session works there.
+#[tokio::test]
+async fn a_name_with_a_slash_makes_a_folder_and_a_branch_with_a_plus() {
+    let repository = repository(false);
+    let root = &repository.root;
+    let session = session_in(root, settings(WorktreeBaseRef::Head), None);
+    let entered = enter(&session, json!({"name": "feature/x"})).await.unwrap();
+    let worktree = root.join(".super/worktrees/feature+x");
+    assert_eq!(
+        result_text(&entered),
+        format!(
+            "The session works in the worktree {} on the branch worktree-feature+x now. The branch starts from HEAD.",
+            worktree.display()
+        )
+    );
+    assert_eq!(session.working_folder(), worktree);
+    assert!(worktree.join("README").exists());
+    assert!(!root.join(".super/worktrees/feature").exists());
+    assert!(branches(root).contains("worktree-feature+x"));
+    let state = session.worktree().unwrap();
+    assert!(state.created);
+    assert_eq!(state.worktree.branch, "worktree-feature+x");
+    // It is removed like any other, folder and branch.
+    exit(&session, json!({"action": "remove"})).await.unwrap();
+    assert!(!worktree.exists());
+    assert!(!branches(root).contains("worktree-feature+x"));
+    assert_eq!(session.working_folder(), *root);
+}
+
 #[tokio::test]
 async fn an_existing_worktree_is_entered_by_its_path_and_exit_leaves_it_alone() {
     let repository = repository(false);
@@ -510,6 +540,8 @@ async fn enter_and_exit_refuse_what_does_not_fit() {
         bad_name.starts_with("Could not make the worktree: '../up' cannot name a worktree"),
         "{bad_name}"
     );
+    assert_eq!(session.worktree(), None);
+    assert!(!root.join(".super/worktrees").exists());
 
     enter(&session, json!({"name": "first"})).await.unwrap();
     let again = enter(&session, json!({"name": "second"}))

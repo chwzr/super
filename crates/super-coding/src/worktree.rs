@@ -84,10 +84,14 @@ pub struct Worktree {
 /// Make a worktree named `name` for the git repository `project` is in: the
 /// folder `.super/worktrees/<name>` at the top of `project`'s working tree,
 /// checked out on a new branch `worktree-<name>` that starts at `base_ref`
-/// (`HEAD` when `None`). The folder is added to the repository's own
-/// exclude file, so the project's `git status` does not list it.
+/// (`HEAD` when `None`). A name may hold `/`, and the folder and the branch
+/// get `+` in its place ([`flat_name`]): `feature/x` gets the folder
+/// `.super/worktrees/feature+x` and the branch `worktree-feature+x`. The
+/// folder is added to the repository's own exclude file, so the project's
+/// `git status` does not list it.
 pub fn create(project: &Path, name: &str, base_ref: Option<&str>) -> Result<Worktree> {
     check_name(name)?;
+    let name = &flat_name(name);
     let top = top(project)?;
     let base_ref = base_ref.unwrap_or("HEAD");
     let base = git(
@@ -423,21 +427,35 @@ pub fn remove(worktree: &Worktree) -> Result<()> {
     Ok(())
 }
 
-/// A name is one folder: letters, digits, `.`, `_` and `-`, not starting
-/// with `.` or `-`.
+/// The longest name a worktree can have, in characters.
+pub const MAX_NAME_LENGTH: usize = 64;
+
+/// A name is one part or several with `/` between them, at most
+/// [`MAX_NAME_LENGTH`] characters in all. Each part takes letters, digits,
+/// `.`, `_` and `-`, and is neither `.` nor `..`, which name folders.
 fn check_name(name: &str) -> Result<()> {
-    let fits = !name.is_empty()
-        && name.len() <= 64
-        && !name.starts_with(['.', '-'])
-        && name
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || "._-".contains(character));
+    let fits = name.chars().count() <= MAX_NAME_LENGTH
+        && name.split('/').all(|part| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && part
+                    .chars()
+                    .all(|character| character.is_ascii_alphanumeric() || "._-".contains(character))
+        });
     if !fits {
         bail!(
-            "'{name}' cannot name a worktree; use letters, digits, '.', '_' and '-', at most 64, starting with a letter or digit"
+            "'{name}' cannot name a worktree; use letters, digits, '.', '_' and '-' in each part between slashes, with no part that is '.' or '..', and at most {MAX_NAME_LENGTH} characters in all"
         );
     }
     Ok(())
+}
+
+/// The name of a worktree as its folder and its branch carry it: `+` in
+/// place of each `/`, so that the worktree is one folder under
+/// `.super/worktrees/` and its branch one name.
+pub fn flat_name(name: &str) -> String {
+    name.replace('/', "+")
 }
 
 /// Add `/.super/worktrees/` to the repository's exclude file, which every
@@ -798,8 +816,34 @@ pub(crate) mod tests {
 
         let repository = repository();
         let root = repository.path().canonicalize().unwrap();
-        for name in ["", "../up", "a/b", ".hidden", "-flag"] {
-            assert!(create(&root, name, None).is_err(), "{name:?}");
+        let long = "a".repeat(MAX_NAME_LENGTH + 1);
+        for name in [
+            "",
+            "../up",
+            "a/../b",
+            "a/./b",
+            ".",
+            "/a",
+            "a/",
+            "a//b",
+            "a b",
+            "a+b",
+            "a\\b",
+            "\u{e4}",
+            long.as_str(),
+        ] {
+            let error = create(&root, name, None).unwrap_err();
+            assert!(
+                error.to_string().contains("cannot name a worktree"),
+                "{name:?}: {error}"
+            );
+        }
+        assert!(!root.join(WORKTREES_DIR).exists(), "nothing was made");
+        // A name that fits, but whose branch git refuses, makes nothing
+        // either.
+        for name in ["a..b", "a.lock"] {
+            assert!(create(&root, name, None).is_err(), "{name}");
+            assert!(!root.join(WORKTREES_DIR).join(name).exists(), "{name}");
         }
         create(&root, "twice", None).unwrap();
         let error = create(&root, "twice", None).unwrap_err();
@@ -812,5 +856,52 @@ pub(crate) mod tests {
         // The exclude line is written once.
         let exclude = std::fs::read_to_string(root.join(".git/info/exclude")).unwrap();
         assert_eq!(exclude.matches("/.super/worktrees/").count(), 1);
+    }
+
+    /// A name may hold `/`: its folder and its branch get `+` in its place,
+    /// so the worktree is one folder under the folder of worktrees. Each
+    /// part takes letters, digits, dots, underscores and dashes, wherever
+    /// they stand, and the whole name 64 characters.
+    #[test]
+    fn a_name_with_slashes_gets_a_plus_in_its_folder_and_its_branch() {
+        let repository = repository();
+        let root = repository.path().canonicalize().unwrap();
+        let canonical = |path: &Path| path.canonicalize().unwrap();
+        let worktrees = root.join(".super").join("worktrees");
+
+        let worktree = create(&root, "feature/x", None).unwrap();
+        assert_eq!(canonical(&worktree.path), worktrees.join("feature+x"));
+        assert_eq!(worktree.branch, "worktree-feature+x");
+        assert!(worktree.path.join("README").exists());
+        assert!(branches(&root).contains("worktree-feature+x"));
+        assert!(!worktrees.join("feature").exists());
+        assert_eq!(flat_name("a/b/c"), "a+b+c");
+        assert_eq!(flat_name("plain"), "plain");
+        // The same name is taken, and it goes with its branch like any other.
+        let error = create(&root, "feature/x", None).unwrap_err();
+        assert!(error.to_string().contains("exists already"), "{error}");
+        remove(&worktree).unwrap();
+        assert!(!worktree.path.exists());
+        assert!(!branches(&root).contains("worktree-feature+x"));
+
+        // Dots, underscores and dashes fit anywhere in a part.
+        for (name, folder) in [
+            ("team/fix_1.2-rc", "team+fix_1.2-rc"),
+            (".hidden", ".hidden"),
+            ("-flag", "-flag"),
+            ("a/b/c", "a+b+c"),
+        ] {
+            let worktree = create(&root, name, None).unwrap();
+            assert_eq!(canonical(&worktree.path), worktrees.join(folder), "{name}");
+            assert_eq!(worktree.branch, format!("worktree-{folder}"), "{name}");
+        }
+        // 64 characters in all, slashes counted.
+        let longest = format!("{}/{}", "a".repeat(31), "b".repeat(32));
+        assert_eq!(longest.len(), MAX_NAME_LENGTH);
+        let worktree = create(&root, &longest, None).unwrap();
+        assert_eq!(
+            worktree.branch,
+            format!("worktree-{}+{}", "a".repeat(31), "b".repeat(32))
+        );
     }
 }
