@@ -8,6 +8,8 @@
 //!   background run is a background task with the agent's id, announced
 //!   with a notice when it ends.
 //! - [`tools`]: the three tools.
+//! - `texts`: which texts the tools show the model, by the setting
+//!   `enableForkSubagents`.
 //!
 //! The tools need the advanced mode and the Subagents switch. Workflows and
 //! loops run their children on the same engine
@@ -15,6 +17,7 @@
 //! of those children too, so that clients see them as agents.
 
 pub mod registry;
+pub(crate) mod texts;
 pub mod tools;
 pub mod types;
 

@@ -1023,6 +1023,14 @@ impl AgentSession {
             && self.settings.lock().unwrap().subagents.enabled
     }
 
+    /// Whether this session's agents can be of the type `fork`: the
+    /// `enableForkSubagents` setting. While it is off the type is not
+    /// offered, a call that asks for it is refused, and the texts of the
+    /// `Agent` tool leave it out.
+    pub fn fork_agents_enabled(&self) -> bool {
+        self.settings.lock().unwrap().enable_fork_subagents
+    }
+
     /// The model the `subagentModel` setting names for agents whose call and
     /// type name none; `None` when it is unset, empty or `inherit`, which
     /// all mean this session's model.
@@ -3058,16 +3066,28 @@ impl AgentSession {
         self.agent_resources.lock().unwrap().clone()
     }
 
-    /// Every agent type this session's agents can have: the built-in ones
-    /// with the definition files' types.
+    /// Every agent type this session knows: the built-in ones with the
+    /// definition files' types. An agent it started before keeps its type
+    /// from here, also a fork while forks are switched off.
     pub fn agent_types(&self) -> Vec<AgentType> {
         crate::agents::with_definitions(&self.agent_resources.lock().unwrap().definitions)
     }
 
-    /// The name and description of every agent type, as the model is told
-    /// of them.
+    /// The agent types a new agent of this session can have:
+    /// [`agent_types`](Self::agent_types), without `fork` while the
+    /// `enableForkSubagents` setting is off.
+    pub fn offered_agent_types(&self) -> Vec<AgentType> {
+        let mut types = self.agent_types();
+        if !self.fork_agents_enabled() {
+            types.retain(|known| !known.is_fork());
+        }
+        types
+    }
+
+    /// The name and description of every agent type a new agent can have,
+    /// as the model is told of them.
     pub fn agent_type_list(&self) -> Vec<AgentTypeSummary> {
-        crate::agents::type_list(&self.agent_types())
+        crate::agents::type_list(&self.offered_agent_types())
     }
 
     /// What an agent's system prompt has after its instructions: this

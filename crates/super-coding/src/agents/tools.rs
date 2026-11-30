@@ -2,8 +2,12 @@
 //! writes to one (or, from an agent, to the session that started it), and
 //! `ListAgents` lists the agents of the session. `TaskStop` stops a
 //! background agent like any other background task.
+//!
+//! The session's `enableForkSubagents` setting decides whether `Agent`
+//! tells the model of the type `fork` (`super::texts`).
 
 use super::registry::{AgentRequest, Delivery, Isolation, Started};
+use super::texts;
 use crate::child_turn::{AgentStatus, ChildTurnOutcome};
 use crate::notifications::{Priority, agent_message, escape};
 use crate::session_runner::AgentSession;
@@ -42,14 +46,27 @@ fn session_of(session: &Weak<AgentSession>) -> anyhow::Result<Arc<AgentSession>>
         .context("The session has ended, so it has no agents.")
 }
 
-fn parameter(tool: &str, name: &str, schema: Value) -> Value {
-    let mut schema = schema;
-    schema["description"] = Value::String(tool_parameter(tool, name));
+/// `schema`, the schema of a parameter, with its description.
+fn described(mut schema: Value, description: String) -> Value {
+    schema["description"] = Value::String(description);
     schema
+}
+
+/// What `setting` says of the tool's session; `false`, as the settings are
+/// until they say otherwise, for a tool whose session has ended.
+fn switched_on(session: &Weak<AgentSession>, setting: fn(&AgentSession) -> bool) -> bool {
+    session.upgrade().is_some_and(|session| setting(&session))
 }
 
 pub struct LaunchAgentTool {
     session: Weak<AgentSession>,
+}
+
+impl LaunchAgentTool {
+    /// Whether the session offers the agent type `fork`.
+    fn fork_offered(&self) -> bool {
+        switched_on(&self.session, AgentSession::fork_agents_enabled)
+    }
 }
 
 #[derive(Deserialize)]
@@ -79,11 +96,12 @@ impl AgentTool for LaunchAgentTool {
     }
 
     fn description(&self) -> String {
-        tool_description("Agent")
+        texts::agent_description(self.fork_offered())
     }
 
     fn parameters(&self) -> Value {
-        let p = |name, schema| parameter("Agent", name, schema);
+        let fork_offered = self.fork_offered();
+        let p = |name, schema| described(schema, texts::agent_parameter(name, fork_offered));
         json!({
             "type": "object",
             "properties": {
@@ -264,7 +282,7 @@ impl AgentTool for SendMessageTool {
     }
 
     fn parameters(&self) -> Value {
-        let p = |name, schema| parameter("SendMessage", name, schema);
+        let p = |name, schema| described(schema, tool_parameter("SendMessage", name));
         json!({
             "type": "object",
             "properties": {
@@ -390,7 +408,7 @@ impl AgentTool for ListAgentsTool {
     }
 
     fn parameters(&self) -> Value {
-        let p = |name, schema| parameter("ListAgents", name, schema);
+        let p = |name, schema| described(schema, tool_parameter("ListAgents", name));
         json!({
             "type": "object",
             "properties": {

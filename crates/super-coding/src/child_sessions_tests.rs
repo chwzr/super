@@ -383,6 +383,75 @@ async fn a_stored_agent_whose_type_or_model_is_gone_is_not_resumed_as_something_
     );
 }
 
+/// A fork is a fork for as long as the session remembers it: one that was
+/// started while `enableForkSubagents` was on is resumed, on the session's
+/// prompt, by a session loaded again with the setting off.
+#[tokio::test]
+async fn a_stored_fork_is_resumed_while_forks_are_switched_off() {
+    let directory = tempfile::tempdir().unwrap();
+    let sessions = directory.path().join("sessions");
+    let (stream, seen) = lanes(vec![(
+        "fork",
+        vec![Some(text("fork report")), Some(text("went on"))],
+    )]);
+    let first = main_session_on(
+        Settings {
+            enable_fork_subagents: true,
+            ..settings()
+        },
+        stored_manager(directory.path(), &sessions),
+        stream.clone(),
+        Vec::new(),
+    );
+    let mut fork = request("Try it", "fork task", false);
+    fork.agent_type = Some("fork".into());
+    registry(&first)
+        .start(fork, "call_1", CancellationToken::new())
+        .await
+        .unwrap();
+    let fork = registry(&first).list().pop().unwrap();
+    let main_file = session_file(&first);
+    drop(first);
+
+    let second = main_session(
+        SessionManager::open(&main_file).unwrap(),
+        stream,
+        Vec::new(),
+    );
+    assert!(!second.fork_agents_enabled());
+    let rebuilt = registry(&second).list();
+    assert_eq!(rebuilt.len(), 1);
+    assert_eq!(rebuilt[0].agent_type, "fork");
+    assert_eq!(rebuilt[0].status, TaskStatus::Completed);
+    let sent = tool(&second, "SendMessage")
+        .execute(
+            "call_2",
+            json!({"to": fork.id, "message": "go on"}),
+            CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(sent.details["resumed"], true);
+    let collected = Mutex::new(Vec::new());
+    let notice = next_notice(&second, &collected).await;
+    assert!(notice.contains("<result>went on</result>"), "{notice}");
+    let resumed = &seen.of("fork")[1];
+    assert_eq!(
+        resumed.context.system_prompt.as_deref(),
+        Some("main prompt")
+    );
+    // A new fork is still refused.
+    let mut again = request("Try again", "fork task", false);
+    again.agent_type = Some("fork".into());
+    assert!(
+        registry(&second)
+            .start(again, "call_3", CancellationToken::new())
+            .await
+            .is_err()
+    );
+}
+
 /// A job runs the user's own prompt: its child runs on the session's model
 /// while `subagentModel` names another.
 #[tokio::test]

@@ -62,6 +62,10 @@ A fork keeps its tool output out of your context. If you are the fork, execute d
 - Subagents run in the background by default; you'll be notified when one completes. Pass `run_in_background: false` only when your very next action depends on the result and nothing else could usefully happen while it runs — otherwise background it so the user can interject. Never fabricate or predict a pending agent's results — the notification is never something you write yourself; if the user asks before it arrives, say it's still running."#,
     ),
     (
+        "Agent.description.without_fork",
+        r#"SUPER_PROMPT_TODO(Agent.description.without_fork)"#,
+    ),
+    (
         "Agent.param.description",
         r#"A short (3-5 word) description of the task"#,
     ),

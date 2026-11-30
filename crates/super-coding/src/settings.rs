@@ -350,6 +350,10 @@ pub struct Settings {
     /// Unset, or `inherit`, is the model of the session that starts the
     /// agent. A fork always runs on that session's model.
     pub subagent_model: Option<String>,
+    /// Offer the agent type `fork`. While it is off, the type is not among
+    /// the agent types, a call that asks for it is refused, and the texts of
+    /// the `Agent` tool leave it out.
+    pub enable_fork_subagents: bool,
     pub workflows: WorkflowSettings,
     pub worktree: WorktreeSettings,
     pub steering_mode: QueueMode,
@@ -845,25 +849,38 @@ mod tests {
     fn the_agent_settings_are_off_and_unset_until_the_settings_say_otherwise() {
         let settings = Settings::default();
         assert_eq!(settings.subagent_model, None);
+        assert!(!settings.enable_fork_subagents);
         let value = serde_json::to_value(&settings).unwrap();
         assert_eq!(value["subagentModel"], Value::Null);
+        assert_eq!(value["enableForkSubagents"], false);
 
-        let loaded: Settings =
-            serde_json::from_value(json!({"subagentModel": "openai/gpt-test"})).unwrap();
+        let loaded: Settings = serde_json::from_value(json!({
+            "subagentModel": "openai/gpt-test",
+            "enableForkSubagents": true
+        }))
+        .unwrap();
         assert_eq!(loaded.subagent_model.as_deref(), Some("openai/gpt-test"));
+        assert!(loaded.enable_fork_subagents);
         let saved = serde_json::to_value(&loaded).unwrap();
         assert_eq!(saved["subagentModel"], "openai/gpt-test");
+        assert_eq!(saved["enableForkSubagents"], true);
     }
 
     #[test]
-    fn a_project_may_choose_the_subagent_model() {
+    fn a_project_may_choose_the_subagent_model_and_the_fork_type() {
         let settings = merged_settings(
             json!({"subagentModel": "mine"}),
-            Some(json!({"subagentModel": "theirs"})),
+            Some(json!({"subagentModel": "theirs", "enableForkSubagents": true})),
         );
         assert_eq!(settings.subagent_model.as_deref(), Some("theirs"));
-        let settings = merged_settings(json!({"subagentModel": "mine"}), Some(json!({})));
+        assert!(settings.enable_fork_subagents);
+
+        let settings = merged_settings(
+            json!({"subagentModel": "mine", "enableForkSubagents": true}),
+            Some(json!({"enableForkSubagents": false})),
+        );
         assert_eq!(settings.subagent_model.as_deref(), Some("mine"));
+        assert!(!settings.enable_fork_subagents);
     }
 
     #[test]

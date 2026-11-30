@@ -32,7 +32,7 @@
 //! says: `ListAgents` and `SendMessage` know only the agents the session
 //! started itself, and they do not count against [`MAX_RUNNING`].
 
-use super::types::{AgentType, GENERAL_PURPOSE};
+use super::types::{AgentType, FORK, GENERAL_PURPOSE};
 use crate::child_turn::{AgentStatus, ChildRun, ChildTurnOutcome};
 use crate::notifications::{Priority, agent_message};
 use crate::session::manager::SUBAGENT_ENTRY;
@@ -546,7 +546,9 @@ impl AgentRegistry {
                 "Agents nest at most {MAX_DEPTH} levels deep, and this agent is at the deepest level; do the task here."
             );
         }
-        let types = owner.agent_types();
+        // A new agent is of a type the session offers now; `fork` is one
+        // only while its setting is on.
+        let types = owner.offered_agent_types();
         let agent_type = find_type(&types, request.agent_type.as_deref())?;
         let (model, thinking) = choose_model(&owner, agent_type, &request)?;
 
@@ -1167,8 +1169,10 @@ fn register_run(
         .map_err(|error| anyhow::anyhow!("{error}"))
 }
 
-/// The type named `name`, or `general-purpose`; a name in another case is
-/// taken when it is the only such type.
+/// The type named `name`, or `general-purpose`, among `types`, the types a
+/// new agent can have; a name in another case is taken when it is the only
+/// such type. `fork` is refused with the setting that switches it on while
+/// it is not among them.
 fn find_type<'a>(types: &'a [AgentType], name: Option<&str>) -> anyhow::Result<&'a AgentType> {
     let name = name.map(str::trim).filter(|name| !name.is_empty());
     let wanted = name.unwrap_or(GENERAL_PURPOSE);
@@ -1183,6 +1187,12 @@ fn find_type<'a>(types: &'a [AgentType], name: Option<&str>) -> anyhow::Result<&
         return Ok(found);
     }
     let names: Vec<&str> = types.iter().map(|known| known.name.as_str()).collect();
+    if wanted.eq_ignore_ascii_case(FORK) {
+        anyhow::bail!(
+            "The agent type '{FORK}' is switched off (the setting enableForkSubagents switches it on); the types are {}.",
+            names.join(", ")
+        );
+    }
     anyhow::bail!(
         "No agent type is named '{wanted}'; the types are {}.",
         names.join(", ")

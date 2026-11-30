@@ -3,7 +3,10 @@
 //!
 //! Four types are built in: `general-purpose` (the default), `Explore` and
 //! `Plan`, which read but do not edit and start no agents, and `fork`, which
-//! carries on the parent's conversation. More come from definition files:
+//! carries on the parent's conversation and which a session offers only
+//! while its `enableForkSubagents` setting is on
+//! ([`AgentSession::offered_agent_types`](crate::AgentSession::offered_agent_types)).
+//! More come from definition files:
 //! Markdown files in `.super/agents/` of a trusted project and in
 //! `~/.super/agent/agents/`, whose frontmatter gives `name`, `description`,
 //! `model`, `effort` and `tools` and whose body is the type's instructions.

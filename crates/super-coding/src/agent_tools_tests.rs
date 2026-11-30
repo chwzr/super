@@ -5,6 +5,7 @@
 //! fork.
 
 use crate::agents::registry::{AgentRegistry, AgentRequest, MAX_DEPTH, MAX_RUNNING};
+use crate::agents::texts;
 use crate::agents::tools::{PAGE_SIZE, agent_tools};
 use crate::agents::types::{AgentTypeSource, parse_definition};
 use crate::agents::{AgentResources, AgentType};
@@ -238,6 +239,14 @@ fn fixture_with(
     script: Vec<(&str, Vec<Option<AssistantMessage>>)>,
 ) -> Fixture {
     fixture_on(settings(), tools, script)
+}
+
+/// [`settings`] with the agent type `fork` switched on.
+fn with_forks() -> Settings {
+    Settings {
+        enable_fork_subagents: true,
+        ..settings()
+    }
 }
 
 fn fixture_on(
@@ -759,21 +768,25 @@ async fn each_agent_type_gets_its_tools() {
 async fn a_fork_starts_with_an_exact_copy_of_the_conversation_on_the_parent_model() {
     // The call names a model and an effort, and a fork ignores both: these
     // name nothing, and no error says so.
-    let fixture = fixture(vec![
-        (
-            "main",
-            vec![
-                Some(tool_call("p1", "Probe", json!({}))),
-                Some(tool_call(
-                    "call_fork",
-                    "Agent",
-                    json!({"description": "Try it", "prompt": "fork task", "subagent_type": "fork", "model": "no-such-model-xyz", "effort": "turbo", "run_in_background": false}),
-                )),
-                Some(text("done")),
-            ],
-        ),
-        ("fork", vec![Some(text("fork report")), Some(text("again"))]),
-    ]);
+    let fixture = fixture_on(
+        with_forks(),
+        |_| Vec::new(),
+        vec![
+            (
+                "main",
+                vec![
+                    Some(tool_call("p1", "Probe", json!({}))),
+                    Some(tool_call(
+                        "call_fork",
+                        "Agent",
+                        json!({"description": "Try it", "prompt": "fork task", "subagent_type": "fork", "model": "no-such-model-xyz", "effort": "turbo", "run_in_background": false}),
+                    )),
+                    Some(text("done")),
+                ],
+            ),
+            ("fork", vec![Some(text("fork report")), Some(text("again"))]),
+        ],
+    );
     let session = fixture.session.clone();
     session.prompt(vec![AgentMessage::user("main")]).await;
     let fork = &fixture.seen.of("fork")[0];
@@ -910,11 +923,8 @@ async fn definition_files_add_types_with_their_instructions_model_and_effort() {
     });
     let list = session.agent_type_list();
     let names: Vec<&str> = list.iter().map(|summary| summary.name.as_str()).collect();
-    assert_eq!(
-        names,
-        ["general-purpose", "Explore", "Plan", "fork", "reviewer"]
-    );
-    assert_eq!(list[4].description, "Reviews a diff");
+    assert_eq!(names, ["general-purpose", "Explore", "Plan", "reviewer"]);
+    assert_eq!(list[3].description, "Reviews a diff");
 
     session.prompt(vec![AgentMessage::user("main")]).await;
     // The model is told of the types in the slot of the type list, in a
@@ -1031,7 +1041,7 @@ async fn a_model_or_effort_that_does_not_fit_fails_with_what_would() {
             }
         )
         .await,
-        "No agent type is named 'nobody'; the types are general-purpose, Explore, Plan, fork."
+        "No agent type is named 'nobody'; the types are general-purpose, Explore, Plan."
     );
     assert_eq!(
         refusal(
@@ -1724,53 +1734,24 @@ async fn a_message_after_a_stop_in_one_answer_resumes_the_stopped_agent() {
     fixture.session.stop_background_tasks();
 }
 
-#[test]
-fn the_agent_tools_have_the_interface_schemas_and_placeholder_descriptions() {
-    let tools = agent_tools(std::sync::Weak::new());
-    let expected = [
-        (
-            "Agent",
-            vec![
-                "description",
-                "prompt",
-                "subagent_type",
-                "model",
-                "effort",
-                "run_in_background",
-                "isolation",
-            ],
-            json!(["description", "prompt"]),
-        ),
-        (
-            "SendMessage",
-            vec!["to", "summary", "message", "notify_when_idle"],
-            json!(["to", "message"]),
-        ),
-        ("ListAgents", vec!["channel", "q", "cursor"], Value::Null),
-    ];
-    for (tool, (name, parameters, required)) in tools.iter().zip(expected) {
-        assert_eq!(tool.name(), name);
+/// The agent tools of a session with `settings`.
+fn agent_tools_on(settings: Settings) -> (Fixture, Vec<DynTool>) {
+    let fixture = fixture_on(settings, |_| Vec::new(), Vec::new());
+    let tools = agent_tools(Arc::downgrade(&fixture.session));
+    (fixture, tools)
+}
+
+/// What is the same in the schemas whatever the settings say.
+fn assert_fixed_schema_parts(tools: &[DynTool]) {
+    for (tool, required) in tools.iter().zip([
+        json!(["description", "prompt"]),
+        json!(["to", "message"]),
+        Value::Null,
+    ]) {
         assert!(tool.advanced_only());
-        assert_eq!(
-            tool.description(),
-            prompt_todo(&format!("{name}.description"))
-        );
         let schema = tool.parameters();
         assert_eq!(schema["additionalProperties"], false);
         assert_eq!(schema["required"], required);
-        let properties = schema["properties"].as_object().unwrap();
-        let names: Vec<&str> = properties.keys().map(String::as_str).collect();
-        let mut sorted = parameters.clone();
-        sorted.sort_unstable();
-        let mut found = names.clone();
-        found.sort_unstable();
-        assert_eq!(found, sorted, "{name}");
-        for parameter in parameters {
-            assert_eq!(
-                properties[parameter]["description"],
-                prompt_todo(&format!("{name}.param.{parameter}"))
-            );
-        }
     }
     let agent = tools[0].parameters();
     assert_eq!(
@@ -1783,6 +1764,259 @@ fn the_agent_tools_have_the_interface_schemas_and_placeholder_descriptions() {
     assert_eq!(
         send["properties"]["to"]["allOf"].as_array().unwrap().len(),
         2
+    );
+}
+
+fn parameter_names(tool: &DynTool) -> Vec<String> {
+    let schema = tool.parameters();
+    let mut names: Vec<String> = schema["properties"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    names.sort_unstable();
+    names
+}
+
+#[tokio::test]
+async fn with_forks_the_agent_tools_have_the_whole_interface_and_their_slots() {
+    let (_fixture, tools) = agent_tools_on(with_forks());
+    let expected = [
+        (
+            "Agent",
+            vec![
+                "description",
+                "prompt",
+                "subagent_type",
+                "model",
+                "effort",
+                "run_in_background",
+                "isolation",
+            ],
+        ),
+        (
+            "SendMessage",
+            vec!["to", "summary", "message", "notify_when_idle"],
+        ),
+        ("ListAgents", vec!["channel", "q", "cursor"]),
+    ];
+    for (tool, (name, parameters)) in tools.iter().zip(expected) {
+        assert_eq!(tool.name(), name);
+        assert_eq!(
+            tool.description(),
+            prompt_todo(&format!("{name}.description"))
+        );
+        let mut sorted = parameters.clone();
+        sorted.sort_unstable();
+        assert_eq!(parameter_names(tool), sorted, "{name}");
+        let schema = tool.parameters();
+        for parameter in parameters {
+            assert_eq!(
+                schema["properties"][parameter]["description"],
+                prompt_todo(&format!("{name}.param.{parameter}"))
+            );
+        }
+    }
+    assert_fixed_schema_parts(&tools);
+}
+
+/// As the settings are until they say otherwise, `Agent` shows the texts
+/// for a session without the type `fork`. Tools whose session has ended
+/// show the same.
+#[tokio::test]
+async fn without_forks_the_agent_tool_shows_the_texts_for_that() {
+    let (fixture, tools) = agent_tools_on(settings());
+    for tools in [&tools, &agent_tools(std::sync::Weak::new())] {
+        let agent = &tools[0];
+        // `Agent` leaves `fork` out.
+        assert_eq!(agent.description(), texts::agent_description(false));
+        let schema = agent.parameters();
+        for name in [
+            "description",
+            "prompt",
+            "subagent_type",
+            "model",
+            "effort",
+            "run_in_background",
+            "isolation",
+        ] {
+            assert_eq!(
+                schema["properties"][name]["description"],
+                texts::agent_parameter(name, false),
+                "{name}"
+            );
+        }
+        assert_fixed_schema_parts(tools);
+    }
+
+    // Switched on, the slots are shown as they are.
+    let agent = &tools[0];
+    fixture.session.update_settings(with_forks());
+    assert_eq!(agent.description(), prompt_todo("Agent.description"));
+    assert_eq!(
+        agent.parameters()["properties"]["model"]["description"],
+        prompt_todo("Agent.param.model")
+    );
+}
+
+/// The texts reach the model with the next request after the setting
+/// changed, and the list of agent types is said again with `fork` in it.
+#[tokio::test]
+async fn the_fork_setting_chooses_the_texts_and_the_types_the_model_gets() {
+    let fixture = fixture(vec![(
+        "main",
+        vec![Some(text("one")), Some(text("two")), Some(text("three"))],
+    )]);
+    let session = fixture.session.clone();
+    let tool = |request: &Request, name: &str| {
+        request
+            .context
+            .tools
+            .iter()
+            .find(|tool| tool.name == name)
+            .unwrap_or_else(|| panic!("the request offers {name}"))
+            .clone()
+    };
+    let lists = |request: &Request| system_texts(&request.context).pop().unwrap();
+    let fork_listed = "<agent-type><name>fork</name>";
+
+    session.prompt(vec![AgentMessage::user("main")]).await;
+    let first = fixture.seen.of("main").pop().unwrap();
+    // The slot for a session without `fork` is part of what `Agent` says.
+    assert!(
+        tool(&first, "Agent")
+            .description
+            .contains(&prompt_todo("Agent.description.without_fork"))
+    );
+    assert!(!lists(&first).contains(fork_listed));
+    assert_eq!(system_texts(&first.context).len(), 1);
+
+    session.update_settings(with_forks());
+    session.prompt(vec![AgentMessage::user("again")]).await;
+    let second = fixture.seen.of("main").pop().unwrap();
+    assert_eq!(
+        tool(&second, "Agent").description,
+        prompt_todo("Agent.description")
+    );
+    // The types changed, so the lists came again, now with `fork`.
+    assert_eq!(system_texts(&second.context).len(), 2);
+    assert!(lists(&second).contains(fork_listed));
+
+    // Off again: the type leaves the list with the next message.
+    session.update_settings(settings());
+    session.prompt(vec![AgentMessage::user("once more")]).await;
+    let third = fixture.seen.of("main").pop().unwrap();
+    assert_eq!(system_texts(&third.context).len(), 3);
+    assert!(!lists(&third).contains(fork_listed));
+    assert_eq!(
+        tool(&third, "Agent").description,
+        tool(&first, "Agent").description
+    );
+}
+
+/// While `enableForkSubagents` is off, as it is until the settings say
+/// otherwise, no new agent is a fork: the type is not offered and a call
+/// that asks for it is refused. A fork that exists goes on as one.
+#[tokio::test]
+async fn the_fork_type_is_offered_only_while_its_setting_is_on() {
+    let fixture = fixture(vec![
+        (
+            "main",
+            vec![
+                Some(tool_call(
+                    "call_fork",
+                    "Agent",
+                    json!({"description": "Try it", "prompt": "fork task", "subagent_type": "fork", "run_in_background": false}),
+                )),
+                Some(text("done")),
+            ],
+        ),
+        (
+            "fork",
+            vec![Some(text("fork report")), Some(text("went on"))],
+        ),
+    ]);
+    let session = fixture.session.clone();
+    let offered = |session: &AgentSession| -> Vec<String> {
+        session
+            .agent_type_list()
+            .into_iter()
+            .map(|summary| summary.name)
+            .collect()
+    };
+    assert_eq!(offered(&session), ["general-purpose", "Explore", "Plan"]);
+    assert!(!session.fork_agents_enabled());
+    assert!(
+        session
+            .offered_agent_types()
+            .iter()
+            .all(|known| !known.is_fork())
+    );
+    // The session still knows the type, for a fork it started before.
+    assert!(session.agent_types().iter().any(AgentType::is_fork));
+
+    session.prompt(vec![AgentMessage::user("main")]).await;
+    let off = "The agent type 'fork' is switched off (the setting enableForkSubagents switches it on); the types are general-purpose, Explore, Plan.";
+    let result = last_tool_result(&fixture.seen.of("main")[1].context);
+    assert!(result.is_error);
+    assert_eq!(texts(&result), [off]);
+    // Its name in another case is the same type.
+    assert_eq!(
+        refusal(
+            &fixture,
+            AgentRequest {
+                agent_type: Some("Fork".into()),
+                ..request("Try", "fork task", false)
+            }
+        )
+        .await,
+        off
+    );
+    assert!(fixture.registry().list().is_empty());
+    assert_eq!(fixture.seen.count("fork"), 0);
+
+    session.update_settings(with_forks());
+    assert_eq!(
+        offered(&session),
+        ["general-purpose", "Explore", "Plan", "fork"]
+    );
+    fixture
+        .registry()
+        .start(
+            AgentRequest {
+                agent_type: Some("fork".into()),
+                ..request("Try", "fork task", false)
+            },
+            "call",
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    let fork = fixture.registry().list().pop().unwrap();
+    assert_eq!(fork.agent_type, "fork");
+    assert_eq!(fork.status, TaskStatus::Completed);
+
+    // Switched off again, the fork it has answers a message as before.
+    session.update_settings(settings());
+    assert_eq!(offered(&session), ["general-purpose", "Explore", "Plan"]);
+    let sent = fixture
+        .tool("SendMessage")
+        .execute(
+            "call_more",
+            json!({"to": fork.id, "message": "go on"}),
+            CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(sent.details["resumed"], true);
+    let seen = fixture.seen.clone();
+    eventually("the fork goes on", || seen.count("fork") == 2).await;
+    session.wait_for_background_work().await;
+    assert_eq!(
+        fixture.registry().find(&fork.id).unwrap().status,
+        TaskStatus::Completed
     );
 }
 
@@ -1806,7 +2040,7 @@ async fn an_agent_that_names_no_model_runs_on_the_subagent_model_of_the_settings
         .unwrap();
     let with_model = |pattern: &str| Settings {
         subagent_model: Some(pattern.to_string()),
-        ..settings()
+        ..with_forks()
     };
     let lanes = [
         "plain",
@@ -1932,7 +2166,7 @@ async fn an_agent_that_names_no_model_runs_on_the_subagent_model_of_the_settings
     );
 
     // Unset, `inherit` and an empty value all mean the session's model.
-    session.update_settings(settings());
+    session.update_settings(with_forks());
     assert_eq!(session.subagent_model(), None);
     assert_eq!(ran_on(request("Unset", "unset", false)).await, "scripted");
     session.update_settings(with_model("inherit"));

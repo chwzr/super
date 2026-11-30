@@ -56,6 +56,8 @@ fn main_session() -> (tempfile::TempDir, Arc<AgentSession>) {
     let mut settings = settings();
     settings.mode = Mode::Advanced;
     settings.workflows.enabled = true;
+    // Each slot is shown as it is while forks are on.
+    settings.enable_fork_subagents = true;
     let session = AgentSession::new(
         manager,
         core_tools(directory.path()),
