@@ -532,8 +532,12 @@ mod tests {
             line.push_str(&"; done".repeat(depth));
             line
         };
-        assert!(walked(&nested(5)).is_ok());
-        assert_eq!(walked(&nested(6)), Err(Refused));
+        let five = walked(&nested(5)).expect("the walk follows the line");
+        assert!(!five.later_loop_passes_differ);
+        // A sixth loop is not walked ahead: the second pass ends there, so
+        // the two passes do not come to the same result.
+        let six = walked(&nested(6)).expect("the first pass follows the line");
+        assert!(six.later_loop_passes_differ);
     }
 
     #[test]

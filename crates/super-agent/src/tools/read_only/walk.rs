@@ -4,17 +4,17 @@
 //! A line with a loop is walked twice. The first pass takes the loop as if
 //! its body ran once. The second finds out, before it walks a loop, which
 //! variables the loop changes, and walks the loop with those unknown: that
-//! is what a later pass of the loop sees.
+//! is what a later pass of the loop sees. Where the two passes do not come
+//! to the same result, the line is marked.
 
 use std::collections::HashSet;
 
 use tree_sitter::Node;
 
+use super::entry;
 use super::raw;
 use super::record::{Analysis, Command, Refused, Walked};
-use super::redirect;
 use super::shapes;
-use super::statements;
 use super::tree::{self, any_node, children};
 use super::variables::Variables;
 
@@ -69,27 +69,23 @@ pub(crate) struct Walk<'source> {
     nesting: usize,
 }
 
-/// Walks the tree of `source` from its root. `home` is the user's home
-/// folder.
+/// Follows the line `source` from the root of its tree: the tests on the
+/// line as written, the checks over the whole tree, the walk, and the
+/// checks on what it collected. `home` is the user's home folder.
 pub(crate) fn walk(root: Node<'_>, source: &str, home: &str) -> Walked {
-    if raw::refused(source) || root.has_error() {
+    if raw::refused(source) {
         return Err(Refused);
     }
-    redirect::shapes(root, source)?;
-    shapes::declarations(root, source)?;
-    statements::glued(root, source)?;
+    entry::before_the_walk(root, source)?;
     let has_loop = any_node(root, &|node| {
         matches!(node.kind(), "for_statement" | "while_statement")
     });
     let mut analysis = pass(root, source, home, has_loop, false)?;
     if has_loop {
-        // What a later pass of a loop sees. A line the walk cannot follow
-        // there is refused, and commands that come out differently are
-        // noted.
-        let later = pass(root, source, home, has_loop, true)?;
-        analysis.later_loop_passes_differ = analysis.commands != later.commands;
-        analysis.uses_assigned_value |= later.uses_assigned_value;
-        analysis.reads_unset_job_id |= later.reads_unset_job_id;
+        // What a later pass of a loop sees. Where that is not what the
+        // first pass saw, or cannot be followed, the line is marked.
+        let later = pass(root, source, home, has_loop, true);
+        analysis.later_loop_passes_differ = later.ok().as_ref() != Some(&analysis);
     }
     Ok(analysis)
 }
@@ -101,14 +97,16 @@ fn pass(root: Node<'_>, source: &str, home: &str, has_loop: bool, later_pass: bo
     let mut variables = Variables::default();
     walk.statement(root, &mut variables, true)?;
     shapes::collected(&walk.commands, has_loop)?;
-    Ok(Analysis {
+    let analysis = Analysis {
         commands: walk.commands,
         bare_assignment_names: walk.names,
         has_loop,
         uses_assigned_value: walk.uses_assigned_value,
         reads_unset_job_id: walk.reads_unset_job_id,
         ..Analysis::default()
-    })
+    };
+    entry::after_the_walk(root, source, &analysis)?;
+    Ok(analysis)
 }
 
 impl<'source> Walk<'source> {
@@ -196,13 +194,6 @@ impl<'source> Walk<'source> {
             return Err(Refused);
         }
         if self.nesting == MAX_NESTING {
-            return Err(Refused);
-        }
-        // Between backticks the shell takes a backslash out in front of
-        // `$`, a backtick and a backslash before it reads the command. The
-        // tree shows the text as written, so what it gives as a word the
-        // shell may run.
-        if parts.first().is_some_and(|open| open.kind() == "`") && self.text(node).contains('\\') {
             return Err(Refused);
         }
         let mut inside = variables.clone();
@@ -348,8 +339,11 @@ mod tests {
                 "; done".repeat(depth)
             )
         };
-        assert!(walked(&nested(5)).is_ok());
-        assert_eq!(walked(&nested(6)), Err(Refused));
+        let five = walked(&nested(5)).expect("the walk follows the line");
+        assert!(!five.later_loop_passes_differ);
+        // A second pass that cannot be followed marks the line.
+        let six = walked(&nested(6)).expect("the first pass follows the line");
+        assert!(six.later_loop_passes_differ);
     }
 
     #[test]
@@ -445,15 +439,25 @@ mod tests {
     }
 
     #[test]
-    fn a_comment_in_a_nested_command_is_passed_over() {
+    fn a_comment_in_a_nested_command_is_passed_over_by_the_walk() {
+        let first = |line: &str| {
+            testing::walked_with(line, &[])
+                .expect("the walk follows the line")
+                .commands
+                .remove(0)
+                .argv
+        };
         assert_eq!(
-            argv("echo \"ab$(ls # only this\n)\"")[0],
+            first("echo \"ab$(ls # only this\n)\""),
             vec!["ls".to_string()]
         );
         assert_eq!(
-            argv("echo \"ab$(# only this\nls)\"")[0],
+            first("echo \"ab$(# only this\nls)\""),
             vec!["ls".to_string()]
         );
+        // The check on the text around nested commands then refuses the
+        // line: a comment may hide where the nested command ends.
+        assert_eq!(walked("echo \"ab$(ls # only this\n)\""), Err(Refused));
     }
 
     #[test]

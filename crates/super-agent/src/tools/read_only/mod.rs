@@ -29,6 +29,7 @@ mod branches;
 mod builder;
 mod command;
 mod declaration;
+mod entry;
 mod loops;
 mod names;
 mod options;
@@ -43,6 +44,7 @@ mod tables;
 mod tree;
 mod value;
 mod variables;
+mod view;
 mod walk;
 mod words;
 mod writes;
@@ -588,6 +590,35 @@ mod tests {
         assert!(!read_only("git -C * status"));
         assert!(!read_only("git -C ~qzx status"));
         assert!(!read_only("git -C \"ab$(pwd)\" status"));
+    }
+
+    #[test]
+    fn a_line_the_grammar_may_have_read_differently_is_not_read_only() {
+        assert!(read_only("[ -f a.txt ] && echo \"ab$(ls)\" # all"));
+        // The shell looks for a command named `[x`.
+        assert!(!read_only("[x -f a.txt ]"));
+        // A comment may hide where a nested command ends.
+        assert!(!read_only("echo \"ab$(ls # all\n)\""));
+        // White space a shell takes as part of a word.
+        assert!(!read_only("ls\u{a0}-la"));
+        assert!(!read_only("echo {'a',b}"));
+    }
+
+    #[test]
+    fn a_line_whose_loops_cannot_be_walked_ahead_is_followed_and_not_read_only() {
+        let mut line = String::new();
+        for index in 0..6 {
+            line.push_str(&format!("for v{index} in 1; do "));
+        }
+        line.push_str("ls");
+        line.push_str(&"; done".repeat(6));
+        assert_eq!(
+            answer(&line),
+            ReadOnly::No(NotReadOnly {
+                part: None,
+                commands: 1,
+            })
+        );
     }
 
     #[test]
