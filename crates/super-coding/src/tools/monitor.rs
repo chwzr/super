@@ -10,20 +10,28 @@
 //!
 //! Events that arrive within [`GROUP_WINDOW`] of the first one are delivered
 //! together, as one [`crate::notifications::monitor_event`] queued at
-//! [`Priority::Next`]. A monitor that delivers more than [`MAX_EVENTS`]
-//! events within [`EVENT_WINDOW`] is stopped. A monitor ends after
-//! `timeout_ms`, [`DEFAULT_TIMEOUT_MS`] by default and at most
-//! [`MAX_TIMEOUT_MS`]. However it ends by itself, the agent gets one notice;
-//! a monitor stopped through the registry (by `TaskStop`, a client, or the
-//! session ending) gets none.
+//! [`Priority::Next`]. A monitor has a budget of events ([`EVENT_BUDGET`],
+//! one more every [`BUDGET_REFILL`]): an event beyond it is dropped and
+//! counted, the next event that passes is preceded by a notice of how many
+//! were dropped, and a monitor whose events were dropped for longer than
+//! [`DROP_LIMIT`] is stopped. A monitor ends after `timeout_ms`,
+//! [`DEFAULT_TIMEOUT_MS`] by default and at most [`MAX_TIMEOUT_MS`]. However
+//! it ends by itself, the agent gets one last notice; a monitor stopped
+//! through the registry (by `TaskStop`, a client, or the session ending)
+//! gets none.
+//!
+//! What the monitor itself says of dropped events is prompt text, a slot
+//! each (`Monitor.notice.*`), with its values filled in by [`fill`]. What
+//! it says while it runs comes as an event
+//! ([`crate::notifications::monitor_notice`]); what it says at its end is
+//! the `<result>` of its last notice.
 
-use crate::notifications::{Priority, monitor_event};
+use crate::notifications::{Priority, monitor_event, monitor_notice};
 use crate::session_runner::AgentSession;
 use crate::tasks::{TaskHandle, TaskKind, TaskOutcome, TaskSpec};
 use anyhow::Context as _;
 use futures::StreamExt as _;
 use serde_json::{Value, json};
-use std::collections::VecDeque;
 use std::io::Write as _;
 use std::process::Stdio;
 use std::sync::{Arc, Weak};
@@ -45,11 +53,18 @@ pub const DEFAULT_TIMEOUT_MS: u64 = 300_000;
 pub const MAX_TIMEOUT_MS: u64 = 600_000;
 /// Lines that arrive within this time of the first one form one event.
 pub const GROUP_WINDOW: Duration = Duration::from_millis(200);
-/// A monitor that would deliver more events than this within
-/// [`EVENT_WINDOW`] is stopped.
-pub const MAX_EVENTS: usize = 60;
-/// The window [`MAX_EVENTS`] counts in.
-pub const EVENT_WINDOW: Duration = Duration::from_secs(60);
+/// The events a monitor may deliver at once: its budget when it is full.
+/// Every delivered event takes one, and an event that finds none is
+/// dropped.
+pub const EVENT_BUDGET: u32 = 10;
+/// The budget gains one event in this time, up to [`EVENT_BUDGET`].
+pub const BUDGET_REFILL: Duration = Duration::from_secs(2);
+/// A monitor whose events have been dropped for longer than this is
+/// stopped.
+pub const DROP_LIMIT: Duration = Duration::from_secs(30);
+/// A pause between two events longer than this starts [`DROP_LIMIT`] anew,
+/// and so does a budget that is full again.
+pub const QUIET_PAUSE: Duration = Duration::from_secs(6);
 /// The most characters of lines one event carries. The rest of its lines
 /// are counted in `<omitted-lines>`, what is cut from a line longer than
 /// this in `<omitted-characters>`, and all of it is in the output file.
@@ -83,16 +98,24 @@ impl MonitorTool {
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Limits {
     pub group_window: Duration,
-    pub max_events: usize,
-    pub event_window: Duration,
+    /// The events of a full budget.
+    pub budget: u32,
+    /// The time in which the budget gains one event.
+    pub refill: Duration,
+    /// How long events may be dropped before the monitor is stopped.
+    pub drop_limit: Duration,
+    /// The pause between two events that starts `drop_limit` anew.
+    pub quiet_pause: Duration,
 }
 
 impl Default for Limits {
     fn default() -> Self {
         Limits {
             group_window: GROUP_WINDOW,
-            max_events: MAX_EVENTS,
-            event_window: EVENT_WINDOW,
+            budget: EVENT_BUDGET,
+            refill: BUDGET_REFILL,
+            drop_limit: DROP_LIMIT,
+            quiet_pause: QUIET_PAUSE,
         }
     }
 }
@@ -335,8 +358,8 @@ async fn connect(url: &str, protocols: &[String]) -> anyhow::Result<Socket> {
     }
 }
 
-/// Watch a script until it ends, reaches its time limit, produces too many
-/// events or is stopped.
+/// Watch a script until it ends, reaches its time limit, has its events
+/// dropped for too long or is stopped.
 async fn watch_command(
     mut process: ShellProcess,
     mut stdout: tokio::process::ChildStdout,
@@ -366,9 +389,9 @@ async fn watch_command(
                 return;
             }
             _ = sleep_until(flush_at), if flush_at.is_some() => {
-                if events.flush(&handle).is_err() {
+                if let Err(stop) = events.flush(&handle) {
                     process.kill();
-                    events.end_with_too_many(handle);
+                    events.end_for_output(handle, stop);
                     return;
                 }
             }
@@ -391,17 +414,10 @@ async fn watch_command(
                 }
             },
             status = process.child.wait(), if !open => {
-                if events.flush(&handle).is_err() {
-                    events.end_with_too_many(handle);
-                    return;
-                }
                 let code = status.ok().and_then(|status| status.code());
                 if profile.missed_mark() {
-                    handle.finish(TaskOutcome::failed(format!(
-                        "{} ({})",
-                        events.description,
-                        shell::NEVER_RAN_SUMMARY
-                    )));
+                    let summary = format!("{} ({})", events.description, shell::NEVER_RAN_SUMMARY);
+                    events.end(handle, TaskOutcome::failed(summary));
                     return;
                 }
                 let summary = match code {
@@ -410,7 +426,7 @@ async fn watch_command(
                 };
                 // Exit codes count as they count for Bash.
                 let completed = code.is_some_and(|code| !command_rules::is_error_exit(&command, code));
-                handle.finish(if completed {
+                events.end(handle, if completed {
                     TaskOutcome::completed(summary)
                 } else {
                     TaskOutcome::failed(summary)
@@ -422,7 +438,8 @@ async fn watch_command(
 }
 
 /// Watch a WebSocket until the server closes it, the connection fails, the
-/// time limit is reached, it produces too many events or it is stopped.
+/// time limit is reached, its events are dropped for too long or it is
+/// stopped.
 async fn watch_socket(
     mut socket: Socket,
     handle: TaskHandle,
@@ -442,8 +459,8 @@ async fn watch_socket(
                 return;
             }
             _ = sleep_until(flush_at), if flush_at.is_some() => {
-                if events.flush(&handle).is_err() {
-                    events.end_with_too_many(handle);
+                if let Err(stop) = events.flush(&handle) {
+                    events.end_for_output(handle, stop);
                     return;
                 }
             }
@@ -498,7 +515,8 @@ async fn sleep_until(at: Option<Instant>) {
     }
 }
 
-/// Lines of a monitor waiting to be delivered, and what was delivered when.
+/// The lines of a monitor waiting to be delivered, its budget of events,
+/// and what it delivered and wrote down so far.
 struct Events {
     session: Weak<AgentSession>,
     task_id: String,
@@ -509,13 +527,103 @@ struct Events {
     /// When the pending lines are delivered: [`GROUP_WINDOW`] after the
     /// first of them arrived.
     flush_at: Option<Instant>,
-    /// When the recent events were delivered, oldest first.
-    delivered: VecDeque<Instant>,
-    limits: Limits,
+    budget: Budget,
+    /// The events delivered so far.
+    delivered: u64,
 }
 
-/// More than [`MAX_EVENTS`] events within [`EVENT_WINDOW`].
-struct TooManyEvents;
+/// Events of a monitor were dropped for longer than it may go on: how many
+/// since the last notice of dropped events, and for how many seconds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct TooMuchOutput {
+    pub dropped: u64,
+    pub seconds: u64,
+}
+
+/// What a monitor's budget says to an event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Admitted {
+    /// It is delivered. `dropped` events before it were not, and nothing
+    /// told of them yet.
+    Passed { dropped: u64 },
+    /// The budget is used up: it is dropped and counted.
+    Dropped,
+    /// It is dropped too, and events have been dropped for too long.
+    Stop(TooMuchOutput),
+}
+
+/// A monitor's budget of events. It holds [`Limits::budget`] events when it
+/// is full and gains one every [`Limits::refill`]. An event takes one; an
+/// event that finds none is dropped and counted. Once events have been
+/// dropped for longer than [`Limits::drop_limit`] the monitor is to be
+/// stopped; a pause between two events longer than [`Limits::quiet_pause`]
+/// and a budget that is full again start that time anew.
+struct Budget {
+    limits: Limits,
+    /// The events it may deliver now.
+    left: u32,
+    /// Since when the next event is being gained.
+    gaining_since: Instant,
+    /// When the last event came, delivered or dropped.
+    last_event: Option<Instant>,
+    /// Since when events are being dropped.
+    dropping_since: Option<Instant>,
+    /// The events dropped that no notice told of yet.
+    dropped: u64,
+}
+
+impl Budget {
+    fn new(limits: Limits, now: Instant) -> Self {
+        Budget {
+            limits,
+            left: limits.budget,
+            gaining_since: now,
+            last_event: None,
+            dropping_since: None,
+            dropped: 0,
+        }
+    }
+
+    /// An event comes at `now`: deliver it or drop it.
+    fn admit(&mut self, now: Instant) -> Admitted {
+        if self
+            .last_event
+            .is_some_and(|last| now.duration_since(last) > self.limits.quiet_pause)
+        {
+            self.dropping_since = None;
+        }
+        self.last_event = Some(now);
+        if self.left < self.limits.budget {
+            let refill = self.limits.refill.as_nanos().max(1);
+            let gained = now.duration_since(self.gaining_since).as_nanos() / refill;
+            let gained = u32::try_from(gained).unwrap_or(u32::MAX);
+            self.left = self.left.saturating_add(gained).min(self.limits.budget);
+            self.gaining_since += self.limits.refill.saturating_mul(gained);
+        }
+        if self.left >= self.limits.budget {
+            // A full budget gains nothing: the next gain counts from now.
+            self.gaining_since = now;
+            self.dropping_since = None;
+        }
+        if self.left > 0 {
+            self.left -= 1;
+            return Admitted::Passed {
+                dropped: std::mem::take(&mut self.dropped),
+            };
+        }
+        self.dropped += 1;
+        let since = *self.dropping_since.get_or_insert(now);
+        let lasted = now.duration_since(since);
+        if lasted > self.limits.drop_limit {
+            Admitted::Stop(TooMuchOutput {
+                dropped: self.dropped,
+                seconds: lasted.as_secs(),
+            })
+        } else {
+            Admitted::Dropped
+        }
+    }
+}
 
 impl Events {
     fn new(
@@ -532,8 +640,8 @@ impl Events {
             file,
             pending: Vec::new(),
             flush_at: None,
-            delivered: VecDeque::new(),
-            limits,
+            budget: Budget::new(limits, Instant::now()),
+            delivered: 0,
         }
     }
 
@@ -543,8 +651,8 @@ impl Events {
     }
 
     fn record_line(&mut self, line: &str) {
-        let _ = self.file.write_all(line.as_bytes());
-        let _ = self.file.write_all(b"\n");
+        self.record(line.as_bytes());
+        self.record(b"\n");
     }
 
     /// Add a line to the next event. A blank line is no event.
@@ -553,7 +661,7 @@ impl Events {
             return;
         }
         if self.pending.is_empty() {
-            self.flush_at = Some(Instant::now() + self.limits.group_window);
+            self.flush_at = Some(Instant::now() + self.budget.limits.group_window);
         }
         self.pending.push(line);
     }
@@ -564,35 +672,33 @@ impl Events {
         }
     }
 
-    /// Deliver the pending lines as one event. Fails, delivering nothing,
-    /// when that event would be one too many.
-    fn flush(&mut self, handle: &TaskHandle) -> Result<(), TooManyEvents> {
+    /// The session and the monitor's task while it runs.
+    fn running(&self) -> Option<(Arc<AgentSession>, crate::tasks::TaskInfo)> {
+        let session = self.session.upgrade()?;
+        let task = session
+            .background_tasks()
+            .find(&self.task_id)
+            .filter(|task| task.status.is_running())?;
+        Some((session, task))
+    }
+
+    /// Deliver the pending lines as one event, when the budget has one
+    /// left, after a notice of the events dropped before it; else drop
+    /// them. Fails when events have been dropped for too long.
+    fn flush(&mut self, handle: &TaskHandle) -> Result<(), TooMuchOutput> {
         self.flush_at = None;
         if self.pending.is_empty() {
             return Ok(());
         }
         let lines = std::mem::take(&mut self.pending);
-        let now = Instant::now();
-        while self
-            .delivered
-            .front()
-            .is_some_and(|at| now.duration_since(*at) >= self.limits.event_window)
-        {
-            self.delivered.pop_front();
+        match self.budget.admit(Instant::now()) {
+            Admitted::Passed { dropped } => self.tell_dropped(dropped),
+            Admitted::Dropped => return Ok(()),
+            Admitted::Stop(stop) => return Err(stop),
         }
-        if self.delivered.len() >= self.limits.max_events {
-            return Err(TooManyEvents);
-        }
-        self.delivered.push_back(now);
+        self.delivered += 1;
         let event = event_text(&lines);
-        let Some(session) = self.session.upgrade() else {
-            return Ok(());
-        };
-        let Some(task) = session
-            .background_tasks()
-            .find(&self.task_id)
-            .filter(|task| task.status.is_running())
-        else {
+        let Some((session, task)) = self.running() else {
             return Ok(());
         };
         if let Some(last) = lines.last() {
@@ -610,12 +716,43 @@ impl Events {
         Ok(())
     }
 
+    /// Say something of the monitor's own while it runs: `text` reaches
+    /// the agent as an event, and clients show `shown`.
+    fn tell(&self, text: &str, shown: &str) {
+        if let Some((session, task)) = self.running() {
+            session.queue_entry(monitor_notice(&task, text, shown), Priority::Next);
+        }
+    }
+
+    /// The notice of `dropped` events that were dropped; none for zero.
+    fn tell_dropped(&self, dropped: u64) {
+        if dropped == 0 {
+            return;
+        }
+        let noun = if dropped == 1 { "event" } else { "events" };
+        self.tell(
+            &dropped_notice(dropped),
+            &format!("{dropped} {noun} dropped"),
+        );
+    }
+
+    /// Deliver what is pending and tell of the dropped events nothing told
+    /// of yet, before the monitor's last notice.
+    fn settle(&mut self, handle: &TaskHandle) -> Result<(), TooMuchOutput> {
+        self.flush(handle)?;
+        let dropped = std::mem::take(&mut self.budget.dropped);
+        self.tell_dropped(dropped);
+        Ok(())
+    }
+
     /// Deliver what is pending and end the task with `outcome`.
     fn end(mut self, handle: TaskHandle, outcome: TaskOutcome) {
-        if self.flush(&handle).is_err() {
-            return self.end_with_too_many(handle);
+        match self.settle(&handle) {
+            Ok(()) => {
+                handle.finish(outcome);
+            }
+            Err(stop) => self.end_for_output(handle, stop),
         }
-        handle.finish(outcome);
     }
 
     fn end_at_time_limit(self, handle: TaskHandle, timeout: Duration) {
@@ -627,14 +764,87 @@ impl Events {
         self.end(handle, TaskOutcome::stopped(summary));
     }
 
-    fn end_with_too_many(self, handle: TaskHandle) {
-        handle.finish(TaskOutcome::stopped(format!(
-            "{} (stopped after more than {} events within {} seconds)",
-            self.description,
-            self.limits.max_events,
-            self.limits.event_window.as_secs()
-        )));
+    /// End because events were dropped for too long.
+    fn end_for_output(self, handle: TaskHandle, stop: TooMuchOutput) {
+        let summary = format!("{} (stopped for too much output)", self.description);
+        let notice = stopped_notice(stop, &self.description);
+        handle.finish(TaskOutcome::stopped(summary).with_result(notice));
     }
+}
+
+/// What a monitor says before the next event it delivers, after it dropped
+/// `dropped` events: the text of `Monitor.notice.suppressed` with `events`
+/// and `s` (the plural's letter).
+pub(crate) fn dropped_notice(dropped: u64) -> String {
+    fill(
+        &placeholder::prompt_todo("Monitor.notice.suppressed"),
+        &[("events", &dropped.to_string())],
+        &[("s", plural(dropped))],
+    )
+}
+
+/// What the last notice of a monitor says that is stopped because its
+/// events were dropped for too long: the text of
+/// `Monitor.notice.stopped_for_output` with `events`, the events dropped
+/// since the last notice of dropped events, `seconds`, how long events
+/// have been dropped, and `s` (the plural's letter of `events`).
+pub(crate) fn stopped_notice(stop: TooMuchOutput, description: &str) -> String {
+    fill(
+        &placeholder::prompt_todo("Monitor.notice.stopped_for_output"),
+        &[
+            ("events", &stop.dropped.to_string()),
+            ("seconds", &stop.seconds.to_string()),
+        ],
+        &[("s", plural(stop.dropped)), ("description", description)],
+    )
+}
+
+/// The letter that makes a noun after `count` plural: nothing for one.
+fn plural(count: u64) -> &'static str {
+    if count == 1 { "" } else { "s" }
+}
+
+/// `text`, the text of a slot, with its values. Each value stands in place
+/// of `{name}` where the text has that. A value of `needed` the text has no
+/// place for follows the text on a line of its own, as `name: value`, so
+/// that it reaches the model whatever the text says; a value of `offered`
+/// is left out then. What a value holds is not read again.
+fn fill(text: &str, needed: &[(&str, &str)], offered: &[(&str, &str)]) -> String {
+    let mut filled = String::with_capacity(text.len());
+    let mut placed = vec![false; needed.len()];
+    let mut rest = text;
+    while let Some(open) = rest.find('{') {
+        filled.push_str(&rest[..open]);
+        let after = &rest[open + 1..];
+        let name = after.find('}').map(|close| &after[..close]);
+        let value = name.and_then(|name| {
+            if let Some(index) = needed.iter().position(|(needed, _)| *needed == name) {
+                placed[index] = true;
+                return Some(needed[index].1);
+            }
+            offered
+                .iter()
+                .find(|(offered, _)| *offered == name)
+                .map(|(_, value)| *value)
+        });
+        match (name, value) {
+            (Some(name), Some(value)) => {
+                filled.push_str(value);
+                rest = &after[name.len() + 1..];
+            }
+            _ => {
+                filled.push('{');
+                rest = after;
+            }
+        }
+    }
+    filled.push_str(rest);
+    for ((name, value), placed) in needed.iter().zip(placed) {
+        if !placed {
+            filled.push_str(&format!("\n{name}: {value}"));
+        }
+    }
+    filled
 }
 
 /// The text of one event and what was left out of it.
@@ -759,5 +969,193 @@ mod tests {
         let event = event_text(&["short".to_string(), "x".repeat(MAX_EVENT_CHARS + 5)]);
         assert_eq!(event.text, "short");
         assert_eq!((event.omitted_lines, event.omitted_characters), (1, 0));
+    }
+
+    fn limits() -> Limits {
+        Limits::default()
+    }
+
+    /// The events `budget` delivers of those that come at `times`, in
+    /// milliseconds after `start`: `Some(dropped)` for one that passes.
+    fn admitted(budget: &mut Budget, start: Instant, times: &[u64]) -> Vec<Admitted> {
+        times
+            .iter()
+            .map(|at| budget.admit(start + Duration::from_millis(*at)))
+            .collect()
+    }
+
+    #[test]
+    fn the_budget_holds_ten_events_and_gains_one_every_two_seconds() {
+        let start = Instant::now();
+        let mut budget = Budget::new(limits(), start);
+        // Ten at once pass, the eleventh is dropped.
+        let burst = admitted(&mut budget, start, &[0; 11]);
+        assert_eq!(burst[..10], [Admitted::Passed { dropped: 0 }; 10]);
+        assert_eq!(burst[10], Admitted::Dropped);
+        // Two seconds after the first event one more has been gained: the
+        // event that takes it comes with the number dropped before it.
+        assert_eq!(
+            admitted(&mut budget, start, &[1_000, 1_999, 2_000, 2_001, 4_000]),
+            [
+                Admitted::Dropped,
+                Admitted::Dropped,
+                Admitted::Passed { dropped: 3 },
+                Admitted::Dropped,
+                Admitted::Passed { dropped: 1 },
+            ]
+        );
+        // It gains no more than it holds: after a long quiet time ten pass.
+        let later = admitted(&mut budget, start, &[600_000; 11]);
+        assert_eq!(later[..10], [Admitted::Passed { dropped: 0 }; 10]);
+        assert_eq!(later[10], Admitted::Dropped);
+    }
+
+    #[test]
+    fn events_dropped_for_more_than_thirty_seconds_stop_the_monitor() {
+        let start = Instant::now();
+        let mut budget = Budget::new(limits(), start);
+        admitted(&mut budget, start, &[0; 10]);
+        // Four events a second: one passes every two seconds, the others
+        // are dropped, from the first quarter second on.
+        let mut stopped = None;
+        let mut passed = 0;
+        for tick in 1..=200u64 {
+            let at = tick * 250;
+            match budget.admit(start + Duration::from_millis(at)) {
+                Admitted::Passed { dropped } => {
+                    passed += 1;
+                    assert_eq!(dropped, 7, "at {at} ms");
+                }
+                Admitted::Dropped => {}
+                Admitted::Stop(stop) => {
+                    stopped = Some((at, stop));
+                    break;
+                }
+            }
+        }
+        // The first was dropped at 250 ms, so the one dropped at 30,250 ms
+        // is not yet more than 30 seconds later and the next one is. The
+        // events that passed in between did not start the time anew. The
+        // stop counts the two dropped since the last one that passed.
+        let (at, stop) = stopped.expect("the monitor is stopped");
+        assert_eq!(at, 30_500);
+        assert_eq!(passed, 15);
+        assert_eq!(
+            stop,
+            TooMuchOutput {
+                dropped: 2,
+                seconds: 30
+            }
+        );
+    }
+
+    #[test]
+    fn a_pause_or_a_full_budget_starts_the_thirty_seconds_anew() {
+        let start = Instant::now();
+        let mut budget = Budget::new(limits(), start);
+        admitted(&mut budget, start, &[0; 10]);
+        assert_eq!(admitted(&mut budget, start, &[100]), [Admitted::Dropped]);
+        // 25 seconds of dropping, then a pause of more than six seconds:
+        // the event after it passes (the budget gained three), and events
+        // dropped after it count their thirty seconds from their own first.
+        let busy: Vec<u64> = (1..=100).map(|tick| 100 + tick * 250).collect();
+        assert!(
+            !admitted(&mut budget, start, &busy)
+                .iter()
+                .any(|admitted| matches!(admitted, Admitted::Stop(_)))
+        );
+        let after_pause = 25_100 + 6_001;
+        assert!(matches!(
+            budget.admit(start + Duration::from_millis(after_pause)),
+            Admitted::Passed { .. }
+        ));
+        let again: Vec<u64> = (1..=100).map(|tick| after_pause + tick * 250).collect();
+        assert!(
+            !admitted(&mut budget, start, &again)
+                .iter()
+                .any(|admitted| matches!(admitted, Admitted::Stop(_))),
+            "25 seconds after the pause is not yet too long"
+        );
+        // A pause no longer than six seconds does not: it goes on counting.
+        let mut budget = Budget::new(limits(), start);
+        admitted(&mut budget, start, &[0; 11]);
+        let slow: Vec<u64> = (1..=5).map(|tick| tick * 6_000).collect();
+        // One event every six seconds finds the budget gaining three each
+        // time, so nothing is dropped and the budget fills up again.
+        assert!(
+            admitted(&mut budget, start, &slow)
+                .iter()
+                .all(|admitted| matches!(admitted, Admitted::Passed { .. }))
+        );
+        // A full budget ends the dropping time as well.
+        let mut budget = Budget::new(limits(), start);
+        admitted(&mut budget, start, &[0; 11]);
+        assert!(budget.dropping_since.is_some());
+        // Twenty seconds later the budget is full again.
+        assert_eq!(
+            admitted(&mut budget, start, &[20_000]),
+            [Admitted::Passed { dropped: 1 }]
+        );
+        assert_eq!(budget.dropping_since, None);
+    }
+
+    #[test]
+    fn a_text_gets_its_values_where_it_names_them_and_after_it_where_it_does_not() {
+        let needed = [("events", "3"), ("seconds", "31")];
+        let offered = [("s", "s")];
+        assert_eq!(
+            fill("{events} event{s} in {seconds}s", &needed, &offered),
+            "3 events in 31s"
+        );
+        // A value the text has no place for follows it; an offered one
+        // does not.
+        assert_eq!(
+            fill("some text for {events}", &needed, &offered),
+            "some text for 3\nseconds: 31"
+        );
+        assert_eq!(
+            fill("no place at all", &needed, &offered),
+            "no place at all\nevents: 3\nseconds: 31"
+        );
+        // Other braces stay, and a value is not read again.
+        assert_eq!(
+            fill("{other} {events} {", &[("events", "{seconds}")], &[]),
+            "{other} {seconds} {"
+        );
+        assert_eq!(fill("", &[], &[]), "");
+    }
+
+    /// A notice is the text of its slot with the values it needs: here
+    /// with the text the slot has, whatever that is.
+    fn holds(notice: &str, key: &str, values: &[(&str, &str)]) {
+        let text = placeholder::prompt_todo(key);
+        let fixed = text.split('{').next().unwrap();
+        assert!(notice.contains(fixed), "{key}: {notice}");
+        for (name, value) in values {
+            assert!(
+                notice.contains(value),
+                "{key} lacks {name} = {value}: {notice}"
+            );
+            assert!(!notice.contains(&format!("{{{name}}}")), "{key}: {notice}");
+        }
+    }
+
+    #[test]
+    fn the_notices_of_dropped_events_carry_their_slots_text_and_their_numbers() {
+        holds(
+            &dropped_notice(5),
+            "Monitor.notice.suppressed",
+            &[("events", "5")],
+        );
+        assert_ne!(dropped_notice(5), dropped_notice(6));
+        let stop = TooMuchOutput {
+            dropped: 4,
+            seconds: 31,
+        };
+        holds(
+            &stopped_notice(stop, "watch"),
+            "Monitor.notice.stopped_for_output",
+            &[("events", "4"), ("seconds", "31")],
+        );
     }
 }

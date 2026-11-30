@@ -17,7 +17,9 @@
 //! A monitor's event reaches the agent the same way, while the monitor still
 //! runs: [`monitor_event`] builds a message of type [`MONITOR_EVENT`] with its
 //! own header placeholder and the same block, whose status is `running` and
-//! which carries the event's lines in `<event>`.
+//! which carries the event's lines in `<event>`. What a monitor itself has
+//! to say while it runs, such as that it dropped events, comes the same way
+//! ([`monitor_notice`]).
 //!
 //! A message one agent sends another with `SendMessage` is queued the same
 //! way too: [`agent_message`] builds a message of type [`AGENT_MESSAGE`],
@@ -243,6 +245,17 @@ pub fn monitor_event(
             "omittedCharacters": omitted_characters,
         }),
     )
+}
+
+/// The message that brings what the running monitor `task` itself has to
+/// say, such as that it dropped events or that its socket had an error: the
+/// message of an event ([`monitor_event`]) whose `<event>` holds `text`, a
+/// prompt text with its values. Clients show `shown`, one short line, in
+/// its place: the details carry it as the event, and `notice` is true.
+pub fn monitor_notice(task: &TaskInfo, text: &str, shown: &str) -> AgentMessage {
+    let mut block = Block::new(task, "running", &task.description);
+    block.element("event", text);
+    monitor_message(block, json!({"task": task, "event": shown, "notice": true}))
 }
 
 /// A message of type [`MONITOR_EVENT`]: the `Notification.monitor_event`
@@ -502,6 +515,26 @@ mod tests {
         assert!(
             whole.ends_with("<event>first</event>\n</task-notification>"),
             "{whole}"
+        );
+    }
+
+    #[test]
+    fn what_a_monitor_says_itself_comes_as_an_event_and_clients_show_its_short_line() {
+        let mut monitor = task();
+        monitor.kind = TaskKind::Monitor;
+        monitor.status = TaskStatus::Running;
+        let message = monitor_notice(&monitor, "a text with <its> values", "3 events dropped");
+        assert!(is_monitor_event(&message));
+        assert_eq!(
+            text(&message),
+            format!(
+                "{}\n<task-notification>\n<task-id>b1234abcd</task-id>\n<tool-use-id>call_7</tool-use-id>\n<output-file>/tmp/tasks/b1234abcd.output</output-file>\n<status>running</status>\n<summary>run the tests</summary>\n<event>a text with &lt;its&gt; values</event>\n</task-notification>",
+                super_agent::placeholder::prompt_todo("Notification.monitor_event")
+            )
+        );
+        assert_eq!(
+            monitored_event(&message),
+            Some((monitor, "3 events dropped".to_string()))
         );
     }
 

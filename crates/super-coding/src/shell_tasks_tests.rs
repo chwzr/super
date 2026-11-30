@@ -12,7 +12,7 @@ use crate::session::manager::SessionManager;
 use crate::session_runner::AgentSession;
 use crate::settings::{Mode, Settings};
 use crate::tasks::{TaskKind, TaskSpec, TaskStatus};
-use crate::tools::monitor::{Limits, MonitorTool};
+use crate::tools::monitor::{Limits, MonitorTool, TooMuchOutput, dropped_notice, stopped_notice};
 use crate::tools::task_stop::TaskStopTool;
 use serde_json::{Value, json};
 use std::path::Path;
@@ -63,12 +63,54 @@ fn collect(session: &AgentSession, seen: &Mutex<Vec<AgentMessage>>) -> Vec<Agent
     seen.clone()
 }
 
+/// Whether `message` is what a monitor itself says while it runs, not an
+/// event of what it watches.
+fn is_monitor_notice(message: &AgentMessage) -> bool {
+    matches!(message, AgentMessage::Custom(custom)
+        if custom.custom_type == MONITOR_EVENT
+            && custom.details.as_ref().is_some_and(|details| details["notice"] == true))
+}
+
+/// The events of what monitors watched.
 fn events_of(messages: &[AgentMessage]) -> Vec<String> {
     messages
         .iter()
+        .filter(|message| !is_monitor_notice(message))
         .filter_map(monitored_event)
         .map(|(_, event)| event)
         .collect()
+}
+
+/// What monitors said themselves while they ran: the text the agent got in
+/// `<event>` and the line clients show.
+fn monitor_notices_of(messages: &[AgentMessage]) -> Vec<(String, String)> {
+    messages
+        .iter()
+        .filter(|message| is_monitor_notice(message))
+        .map(|message| {
+            let AgentMessage::Custom(custom) = message else {
+                unreachable!()
+            };
+            let text = custom.content.as_text();
+            let event = text
+                .split_once("<event>")
+                .and_then(|(_, rest)| rest.split_once("</event>"))
+                .map(|(event, _)| event.to_string())
+                .unwrap();
+            let shown = monitored_event(message).unwrap().1;
+            (event, shown)
+        })
+        .collect()
+}
+
+/// The `<result>` of a notice, as its details carry it.
+fn result_of(message: &AgentMessage) -> Option<String> {
+    let AgentMessage::Custom(custom) = message else {
+        panic!("not a notice: {message:?}");
+    };
+    custom.details.as_ref().unwrap()["outcome"]["result"]
+        .as_str()
+        .map(str::to_string)
 }
 
 fn notices_of(messages: &[AgentMessage]) -> Vec<crate::TaskInfo> {
@@ -94,11 +136,7 @@ fn monitor(session: &Arc<AgentSession>, limits: Limits) -> MonitorTool {
 }
 
 fn quick_limits() -> Limits {
-    Limits {
-        group_window: Duration::from_millis(200),
-        max_events: 60,
-        event_window: Duration::from_secs(60),
-    }
+    Limits::default()
 }
 
 /// Wait until a notice of `task` is among the queued entries.
@@ -274,9 +312,12 @@ async fn monitor_lines_within_the_window_form_one_event() {
     }
 }
 
+/// A monitor whose events come faster than its budget gains them drops
+/// the ones beyond it, says how many before the next one it delivers, and
+/// is stopped when that has gone on for too long.
 #[cfg(unix)]
 #[tokio::test]
-async fn a_monitor_with_too_many_events_is_stopped_with_a_notice() {
+async fn a_monitor_drops_events_beyond_its_budget_and_is_stopped_when_that_lasts() {
     let directory = tempfile::tempdir().unwrap();
     let session = quiet_session(directory.path());
     let seen = Mutex::new(Vec::new());
@@ -285,26 +326,61 @@ async fn a_monitor_with_too_many_events_is_stopped_with_a_notice() {
         &session,
         Limits {
             group_window: Duration::from_millis(20),
-            max_events: 3,
-            event_window: Duration::from_secs(60),
+            budget: 3,
+            refill: Duration::from_millis(450),
+            drop_limit: Duration::from_millis(1200),
+            quiet_pause: Duration::from_secs(60),
         },
     );
     let result = call(
         &tool,
         "call_flood",
-        json!({"description": "Flood", "timeout_ms": 20_000, "command": format!("for i in 1 2 3 4 5 6; do echo line $i; sleep 0.1; done; touch {}", marker.display())}),
+        json!({"description": "Flood", "timeout_ms": 20_000, "command": format!("for i in $(seq 1 60); do echo line $i; sleep 0.1; done; touch {}", marker.display())}),
     )
     .await
     .unwrap();
     let id = result.details["taskId"].as_str().unwrap().to_string();
     let notice = notice_of(&session, &seen, &id).await;
     let messages = collect(&session, &seen);
-    assert_eq!(events_of(&messages), ["line 1", "line 2", "line 3"]);
-    assert_eq!(notified_task(&notice).unwrap().status, TaskStatus::Stopped);
-    assert_eq!(
-        summary_of(&notice),
-        "Flood (stopped after more than 3 events within 60 seconds)"
+    // The budget's three events pass at once; after them one passes each
+    // time the budget gained one, and the others are dropped.
+    let events = events_of(&messages);
+    assert_eq!(events[..3], ["line 1", "line 2", "line 3"]);
+    assert!(events.len() > 3, "{events:?}");
+    assert!(events.len() < 12, "most events were dropped: {events:?}");
+    // What was dropped is told before the next event that passes: the
+    // agent gets the text of the slot with the number, clients one line.
+    let said = monitor_notices_of(&messages);
+    assert!(!said.is_empty());
+    let mut dropped = 0;
+    for (text, shown) in &said {
+        let count: u64 = shown.split(' ').next().unwrap().parse().unwrap();
+        assert!(count > 0);
+        let noun = if count == 1 { "event" } else { "events" };
+        assert_eq!(*shown, format!("{count} {noun} dropped"));
+        assert_eq!(*text, crate::notifications::escape(&dropped_notice(count)));
+        dropped += count;
+    }
+    let first_said = messages.iter().position(is_monitor_notice).unwrap();
+    assert!(
+        monitored_event(&messages[first_said + 1]).is_some()
+            && !is_monitor_notice(&messages[first_said + 1]),
+        "an event follows the notice of the dropped ones"
     );
+    // Every line is an event that passed, was told as dropped, or is one
+    // of those the last notice counts.
+    assert_eq!(notified_task(&notice).unwrap().status, TaskStatus::Stopped);
+    assert_eq!(summary_of(&notice), "Flood (stopped for too much output)");
+    let result = result_of(&notice).unwrap();
+    let stop = (1..=60)
+        .flat_map(|dropped| (1..=3).map(move |seconds| TooMuchOutput { dropped, seconds }))
+        .find(|stop| stopped_notice(*stop, "Flood") == result)
+        .unwrap_or_else(|| panic!("not the notice of the stop: {result}"));
+    assert!(
+        matches!(messages.last().unwrap(), AgentMessage::Custom(custom)
+        if custom.custom_type == TASK_NOTIFICATION)
+    );
+    assert!(dropped + stop.dropped > 0);
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert!(!marker.exists(), "the script was not stopped");
 }
@@ -537,6 +613,7 @@ async fn a_websocket_source_turns_frames_into_events_until_it_closes() {
         events_of(&messages),
         ["build started\nstep 1 of 2", "[binary frame, 3 bytes]"]
     );
+    assert!(monitor_notices_of(&messages).is_empty());
     assert_eq!(
         notified_task(&notice).unwrap().status,
         TaskStatus::Completed
