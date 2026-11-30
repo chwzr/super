@@ -412,6 +412,50 @@ async fn exit_keeps_or_removes_the_worktree_and_the_session_goes_back() {
     assert!(!branches(root).contains("worktree-gone"));
     assert_eq!(session.working_folder(), *root);
     assert_eq!(removed.details["removed"], true);
+    assert!(removed.details.get("branchKept").is_none());
+}
+
+/// git does not delete a branch that another working tree has checked out.
+/// The worktree is removed all the same, the branch stays, the result says
+/// so, and the session is back in its own folder, not bound to a folder
+/// that is gone.
+#[tokio::test]
+async fn remove_keeps_a_branch_git_refuses_to_delete_and_the_session_goes_back() {
+    let repository = repository(false);
+    let root = &repository.root;
+    let session = session_in(root, settings(WorktreeBaseRef::Head), None);
+    enter(&session, json!({"name": "held"})).await.unwrap();
+    let path = root.join(".super/worktrees/held");
+    // The worktree moves off its branch, and the project checks it out.
+    run(&path, &["checkout", "--quiet", "--detach"]);
+    run(root, &["checkout", "--quiet", "worktree-held"]);
+
+    let removed = exit(&session, json!({"action": "remove"})).await.unwrap();
+    assert!(!removed.is_error);
+    let said = result_text(&removed);
+    assert!(
+        said.starts_with(&format!(
+            "The worktree {} is removed. Its branch worktree-held is kept, because git did not delete it: git branch failed",
+            path.display()
+        )),
+        "{said}"
+    );
+    assert!(
+        said.ends_with(&format!(" The session works in {} again.", root.display())),
+        "{said}"
+    );
+    assert_eq!(removed.details["action"], "remove");
+    assert_eq!(removed.details["left"], true);
+    assert_eq!(removed.details["removed"], true);
+    assert_eq!(removed.details["branchKept"], true);
+    assert!(!path.exists());
+    assert!(branches(root).contains("worktree-held"));
+    assert_eq!(session.worktree(), None);
+    assert_eq!(session.working_folder(), *root);
+    // The session can enter a worktree again.
+    run(root, &["checkout", "--quiet", "main"]);
+    enter(&session, json!({"name": "next"})).await.unwrap();
+    assert_eq!(session.working_folder(), root.join(".super/worktrees/next"));
 }
 
 #[tokio::test]

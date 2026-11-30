@@ -395,6 +395,14 @@ pub fn recreate(worktree: &Worktree) -> Result<Worktree> {
 
 /// Delete `worktree`'s folder and its branch, whatever is in them.
 pub fn remove(worktree: &Worktree) -> Result<()> {
+    remove_folder(worktree)?;
+    delete_branch(worktree)
+}
+
+/// Delete `worktree`'s folder, whatever is in it, and leave its branch: the
+/// first half of [`remove`]. A worktree whose folder was deleted by hand is
+/// forgotten by git.
+pub fn remove_folder(worktree: &Worktree) -> Result<()> {
     if worktree.path.exists() {
         git(
             &worktree.project,
@@ -408,6 +416,15 @@ pub fn remove(worktree: &Worktree) -> Result<()> {
     }
     // Forget a worktree whose folder was deleted by hand.
     let _ = git(&worktree.project, &["worktree", "prune"]);
+    Ok(())
+}
+
+/// Delete `worktree`'s branch, with the commits only it has: the second half
+/// of [`remove`], for after [`remove_folder`]. A branch that is gone already
+/// is no error. git refuses to delete a branch that another working tree has
+/// checked out: the error carries git's message, and the branch is still
+/// there.
+pub fn delete_branch(worktree: &Worktree) -> Result<()> {
     if git(
         &worktree.project,
         &[
@@ -753,6 +770,38 @@ pub(crate) mod tests {
         assert!(again.path.join("README").exists());
         assert!(!has_changes(&again).unwrap());
         assert_eq!(recreate(&again).unwrap(), again);
+    }
+
+    /// The two halves of [`remove`]: the folder goes first and the branch
+    /// stays, and a branch another working tree has checked out is not
+    /// deleted.
+    #[test]
+    fn a_branch_that_is_checked_out_elsewhere_stays_when_its_worktree_is_removed() {
+        let repository = repository();
+        let root = repository.path().canonicalize().unwrap();
+        let worktree = create(&root, "held", None).unwrap();
+        // The worktree moves off its branch, and the project checks it out.
+        git(&worktree.path, &["checkout", "--quiet", "--detach"]).unwrap();
+        git(&root, &["checkout", "--quiet", "worktree-held"]).unwrap();
+
+        remove_folder(&worktree).unwrap();
+        assert!(!worktree.path.exists());
+        assert!(branches(&root).contains("worktree-held"));
+        let refused = delete_branch(&worktree).unwrap_err();
+        assert!(
+            refused.to_string().starts_with("git branch failed"),
+            "{refused}"
+        );
+        assert!(branches(&root).contains("worktree-held"));
+        // `remove` as a whole fails the same way.
+        assert!(remove(&worktree).is_err());
+
+        // Once nothing has it checked out, it goes, and a branch that is
+        // gone is no error.
+        git(&root, &["checkout", "--quiet", "main"]).unwrap();
+        delete_branch(&worktree).unwrap();
+        assert!(!branches(&root).contains("worktree-held"));
+        delete_branch(&worktree).unwrap();
     }
 
     #[test]

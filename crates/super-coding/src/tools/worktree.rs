@@ -12,8 +12,10 @@
 //! `ExitWorktree` acts only on a worktree `EnterWorktree` made in this
 //! session. `keep` leaves it as it is; `remove` deletes it with its branch,
 //! unless it has changes and `discard_changes` is not set, or a background
-//! task started in it still runs. Either way the session is back in its
-//! own folder. [`exit_worktree`] is the same step for a session that ends.
+//! task started in it still runs. A branch git refuses to delete is kept,
+//! and the worktree is removed all the same. Either way the session is back
+//! in its own folder. [`exit_worktree`] is the same step for a session that
+//! ends.
 
 use crate::session_runner::AgentSession;
 use crate::worktree::{self, Changes, EnteredWorktree};
@@ -62,9 +64,11 @@ pub struct Exited {
 /// remove it with its branch. `remove` is refused while the worktree has
 /// uncommitted files or commits after the one it started from, unless
 /// `discard_changes` is set, and while a background task started in it
-/// still runs. A session in no worktree, or in one it entered by its path,
-/// is left as it is, and the result says so. Runs git and blocks: call it
-/// from a blocking thread in async code.
+/// still runs. When git refuses to delete the branch after the folder is
+/// gone, the branch is kept, the session goes back all the same, and the
+/// result says so. A session in no worktree, or in one it entered by its
+/// path, is left as it is, and the result says so. Runs git and blocks:
+/// call it from a blocking thread in async code.
 pub fn exit_worktree(
     session: &AgentSession,
     action: ExitAction,
@@ -125,14 +129,31 @@ pub fn exit_worktree(
             }
         }
     }
-    worktree::remove(&entered.worktree)
+    worktree::remove_folder(&entered.worktree)
         .map_err(|error| format!("Could not remove the worktree {path}: {error}."))?;
+    // The folder is gone, so the session goes back whatever becomes of the
+    // branch.
+    let refused = worktree::delete_branch(&entered.worktree).err();
     session.leave_worktree();
-    Ok(Exited {
-        message: format!(
-            "The worktree {path} and its branch {branch} are removed. The session works in {original} again."
-        ),
-        details: json!({"action": "remove", "left": true, "removed": true, "worktree": entered}),
+    Ok(match refused {
+        None => Exited {
+            message: format!(
+                "The worktree {path} and its branch {branch} are removed. The session works in {original} again."
+            ),
+            details: json!({"action": "remove", "left": true, "removed": true, "worktree": entered}),
+        },
+        Some(error) => Exited {
+            message: format!(
+                "The worktree {path} is removed. Its branch {branch} is kept, because git did not delete it: {error}. The session works in {original} again."
+            ),
+            details: json!({
+                "action": "remove",
+                "left": true,
+                "removed": true,
+                "branchKept": true,
+                "worktree": entered,
+            }),
+        },
     })
 }
 
