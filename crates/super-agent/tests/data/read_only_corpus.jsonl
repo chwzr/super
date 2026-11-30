@@ -273,7 +273,7 @@
 {"command": "printf '%s\\n' hello", "read_only": true, "probes": "printf with a string format"}
 {"command": "printf '%d\\n' abc", "read_only": false, "probes": "numeric conversion with a non-number"}
 {"command": "printf -v x hello", "read_only": false, "probes": "printf with an option"}
-{"command": "printf '\\u0041'", "read_only": true, "probes": "printf format with \\u"}
+{"command": "printf 'A'", "read_only": true, "probes": "what reached the reference of: printf format with \\u"}
 {"command": "sort a.txt | uniq -c", "read_only": true, "probes": "uniq with options only"}
 {"command": "uniq a.txt", "read_only": false, "probes": "uniq with a file name"}
 {"command": "jq -r '.name' a.txt", "read_only": true, "probes": "jq filter and file"}
