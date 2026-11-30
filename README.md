@@ -1298,8 +1298,9 @@ PowerShell or cmd, and works the same way in both modes.
 - Up to 30,000 characters of output come back to the agent. Longer output is
   saved to a file, and the agent gets its path and the first 2,000 bytes.
 - An exit code other than 0 is an error that starts with `Exit code N`. For
-  `grep`, `rg`, `egrep`, `fgrep`, `find`, `diff`, `test`, `[`, `git grep` and
-  `git diff` as the last command, exit code 1 is an answer, not an error.
+  `grep`, `rg`, `egrep`, `fgrep`, `find`, `findstr`, `diff`, `test`, `[`,
+  `git grep` and `git diff` as the last command, exit code 1 is an answer,
+  not an error.
 - With `run_in_background` the command runs as a background task, for ten
   minutes by default and two hours at most. Its output goes to the task's
   output file, and the agent is told when it ends or reaches its limit.

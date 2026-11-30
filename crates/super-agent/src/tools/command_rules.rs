@@ -7,7 +7,9 @@
 
 /// Commands whose exit code 1 is an answer: no match, a difference, a false
 /// condition, a folder that could not be read. Only 2 and above is an error.
-const EXIT_ONE_ANSWERS: &[&str] = &["grep", "rg", "egrep", "fgrep", "find", "diff", "test", "["];
+const EXIT_ONE_ANSWERS: &[&str] = &[
+    "grep", "rg", "egrep", "fgrep", "find", "findstr", "diff", "test", "[",
+];
 
 /// `git` subcommands whose exit code 1 is an answer.
 const GIT_EXIT_ONE_ANSWERS: &[&str] = &["grep", "diff"];
@@ -59,8 +61,9 @@ fn is_duration(word: &str) -> bool {
 
 /// Whether the exit code `code` of `command` is an error. Every code but 0
 /// is, except 1 for a search or comparison command (`grep`, `rg`, `egrep`,
-/// `fgrep`, `find`, `diff`, `test`, `[`, `git grep`, `git diff`) as the last
-/// command.
+/// `fgrep`, `find`, `findstr`, `diff`, `test`, `[`, `git grep`, `git diff`)
+/// as the last command. `findstr` is a Windows program, so it counts in
+/// any case of its letters.
 pub fn is_error_exit(command: &str, code: i32) -> bool {
     match code {
         0 => false,
@@ -80,7 +83,14 @@ fn exit_one_is_an_answer(command: &str) -> bool {
         return false;
     };
     let program = program.rsplit(['/', '\\']).next().unwrap_or(&program);
-    let program = program.strip_suffix(".exe").unwrap_or(program);
+    let program = match program.len().checked_sub(4) {
+        Some(stem)
+            if program.is_char_boundary(stem) && program[stem..].eq_ignore_ascii_case(".exe") =>
+        {
+            &program[..stem]
+        }
+        _ => program,
+    };
     if program == "git" {
         let mut words = words.peekable();
         while let Some(word) = words.next() {
@@ -92,7 +102,7 @@ fn exit_one_is_an_answer(command: &str) -> bool {
         }
         return false;
     }
-    EXIT_ONE_ANSWERS.contains(&program)
+    EXIT_ONE_ANSWERS.contains(&program) || program.eq_ignore_ascii_case("findstr")
 }
 
 fn is_assignment(word: &str) -> bool {
@@ -246,6 +256,34 @@ mod tests {
             assert!(!is_error_exit(command, 1), "{command}");
             assert!(is_error_exit(command, 2), "{command}");
             assert!(!is_error_exit(command, 0), "{command}");
+        }
+    }
+
+    /// `findstr`, the search of cmd and PowerShell, answers with 1 when it
+    /// finds nothing, however Windows spells its name.
+    #[test]
+    fn exit_code_one_of_findstr_is_an_answer() {
+        for command in [
+            "findstr needle haystack.txt",
+            "findstr /s /i \"needle\" *.txt",
+            "type haystack.txt | findstr needle",
+            "dir /b & findstr /c:\"a | b\" list.txt",
+            "FINDSTR needle haystack.txt",
+            "findstr.exe needle haystack.txt",
+            "Findstr.EXE needle haystack.txt",
+            "Get-Content haystack.txt | findstr needle",
+        ] {
+            assert!(!is_error_exit(command, 1), "{command}");
+            assert!(is_error_exit(command, 2), "{command}");
+            assert!(!is_error_exit(command, 0), "{command}");
+        }
+        for command in [
+            "findstr needle haystack.txt | sort",
+            "findstr needle haystack.txt & echo done",
+            "echo findstr",
+            "GREP needle haystack.txt",
+        ] {
+            assert!(is_error_exit(command, 1), "{command}");
         }
     }
 

@@ -341,8 +341,8 @@
   longer output is saved to a file, and the agent gets its path and the
   first 2,000 bytes. An exit code other than 0 comes back as
   `Exit code N` with the output, except 1 from `grep`, `rg`, `egrep`,
-  `fgrep`, `find`, `diff`, `test`, `[`, `git grep` or `git diff` as the last
-  command. A Cursor model's native shell calls follow: its working folder is
+  `fgrep`, `find`, `findstr`, `diff`, `test`, `[`, `git grep` or `git diff`
+  as the last command. A Cursor model's native shell calls follow: its working folder is
   entered with `cd`, and its timeout stays in milliseconds.
 - The descriptions of `Bash`, `Monitor` and `TaskStop` and of their
   parameters are placeholders until their text is written; `Bash` has one
