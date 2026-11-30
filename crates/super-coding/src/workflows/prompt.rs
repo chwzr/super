@@ -192,9 +192,9 @@ pub fn authoring_prompt(size: WorkflowSize, max_agents: u32, max_fanout: usize) 
          ## Example: several angles, then choose\n\
          \n\
          {PERSPECTIVES_EXAMPLE}\n\
-         Give `Workflow` a short kebab-case `name`, a one-sentence `description`, and the \
-         `script`. If the script does not parse, the error names the line and a supported \
-         alternative: fix it and call the tool again.\n"
+         Give `Workflow` a one-sentence `description` and the `script`. If the script does not \
+         parse, the error names the line and a supported alternative: fix it and call the tool \
+         again.\n"
     )
 }
 
@@ -319,6 +319,16 @@ mod tests {
 
         let unrestricted = authoring_prompt(WorkflowSize::Unrestricted, 1000, 4096);
         assert!(unrestricted.contains("no agent-count guideline"));
+    }
+
+    /// `name` selects a saved workflow, and a name no saved workflow has is
+    /// an error, so the guide must not tell the model to give one beside its
+    /// script.
+    #[test]
+    fn the_instructions_do_not_ask_for_a_name_beside_the_script() {
+        let text = authoring_prompt(WorkflowSize::Medium, 1000, 4096);
+        assert!(!text.contains("kebab-case `name`"));
+        assert!(text.contains("Give `Workflow` a one-sentence `description` and the `script`."));
     }
 
     #[test]

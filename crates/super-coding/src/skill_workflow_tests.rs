@@ -815,7 +815,6 @@ async fn the_workflow_guide_is_a_built_in_skill_while_workflows_are_on() {
     );
     // Its text is the guide the prompt had before, with the tool's new name.
     assert!(guide.contains("Call the `Workflow` tool"));
-    assert!(guide.contains("Give `Workflow` a short kebab-case `name`"));
     assert!(!guide.contains("run_workflow"));
 
     // Without dynamic workflows there is no guide to load.
@@ -1334,8 +1333,10 @@ return 'done'\n";
     assert!(!session.has_queued_entries());
 }
 
+/// A run is named by the `meta.name` of its script, and `TaskStop` takes
+/// that name.
 #[tokio::test]
-async fn a_workflow_is_stopped_by_the_name_its_call_gave_it() {
+async fn a_workflow_is_stopped_by_the_name_its_script_gives_it() {
     let fixture = fixture(vec![
         (
             "main",
@@ -1343,7 +1344,7 @@ async fn a_workflow_is_stopped_by_the_name_its_call_gave_it() {
                 Some(tool_call(
                     "w1",
                     "Workflow",
-                    json!({"script": GREET, "name": "my-label", "args": {"who": "Ada"}}),
+                    json!({"script": GREET, "args": {"who": "Ada"}}),
                 )),
                 Some(text("started it")),
             ],
@@ -1358,13 +1359,13 @@ async fn a_workflow_is_stopped_by_the_name_its_call_gave_it() {
     session.prompt(vec![AgentMessage::user("main")]).await;
     let run = fixture.latest_run();
     let task = session.background_tasks().find(&run.run_id).unwrap();
-    assert_eq!(task.name.as_deref(), Some("my-label"));
+    assert_eq!(task.name.as_deref(), Some("greet"));
 
     let stop = TaskStopTool::new(Arc::downgrade(&session));
     let stopped = stop
         .execute(
             "t1",
-            json!({"task_id": "my-label"}),
+            json!({"task_id": "greet"}),
             CancellationToken::new(),
             None,
         )
@@ -1376,6 +1377,87 @@ async fn a_workflow_is_stopped_by_the_name_its_call_gave_it() {
     );
     eventually("the run ends", || run.snapshot().status.is_finished()).await;
     assert_eq!(run.snapshot().status, RunStatus::Stopped);
+}
+
+/// `name` selects a saved workflow also beside `script`: a name no saved
+/// workflow has is an error, and with a saved workflow's name the text of
+/// `script` is what runs, under the name it gives itself. Beside
+/// `scriptPath` the name is not looked at.
+#[tokio::test]
+async fn name_selects_a_saved_workflow_also_beside_a_script() {
+    let mut trusting = settings();
+    trusting.default_project_trust = ProjectTrustDefault::Always;
+    let mut main = vec![Some(tool_call(
+        "w0",
+        "Workflow",
+        json!({"script": GREET, "name": "my-label", "args": {"who": "Ada"}}),
+    ))];
+    main.extend(workflow_calls(
+        "w1",
+        json!({"script": GREET, "name": "hello", "args": {"who": "Ada"}}),
+    ));
+    let mut fixture = fixture_with(
+        trusting,
+        vec![
+            ("main", main),
+            ("first agent", vec![Some(text("one"))]),
+            ("second agent Ada", vec![Some(text("two"))]),
+        ],
+    );
+    let saved = crate::workflows::SaveLocation::Project
+        .directory(fixture.folder())
+        .unwrap();
+    std::fs::create_dir_all(&saved).unwrap();
+    std::fs::write(
+        saved.join("hello.js"),
+        "export const meta = { name: 'hello', description: 'Say hi' }\n\
+         return await agent(`say hi to ${args}`)\n",
+    )
+    .unwrap();
+    let notice = fixture.workflow_turn("main").await;
+
+    let unknown = last_tool_result(&fixture.seen.of("main")[1].context);
+    assert!(unknown.is_error);
+    assert_eq!(
+        texts(&unknown),
+        [
+            "No saved workflow is named 'my-label'; name selects a saved workflow, so leave it out to run the script you gave, which is named by its meta.name."
+        ]
+    );
+    // With a saved workflow's name the script of the call ran, not the
+    // saved one, and the run has the script's own name.
+    assert_eq!(fixture.seen.count("say hi to [object Object]"), 0);
+    assert_eq!(fixture.seen.count("first agent"), 1);
+    let run = fixture.latest_run();
+    assert_eq!(run.source.as_ref(), GREET);
+    assert_eq!(run.name, "greet");
+    assert!(
+        notice.contains("<summary>greet (completed)</summary>"),
+        "{notice}"
+    );
+    assert!(notice.contains("<result>one and two\n\n"), "{notice}");
+
+    // Beside scriptPath a name is not looked at, known or not.
+    fixture.answer(vec![
+        (
+            "main",
+            workflow_calls(
+                "w2",
+                json!({
+                    "scriptPath": run.script_path.as_ref().unwrap(),
+                    "name": "nobody",
+                    "args": {"who": "Bo"},
+                }),
+            ),
+        ),
+        ("first agent", vec![Some(text("one"))]),
+        ("second agent Bo", vec![Some(text("two"))]),
+    ]);
+    let notice = fixture.workflow_turn("again").await;
+    assert!(
+        notice.contains("<summary>greet (completed)</summary>"),
+        "{notice}"
+    );
 }
 
 /// A run the user stops in its progress view ends as `/tasks` and the stop

@@ -5,9 +5,12 @@
 //! `TaskStop` stops it, and its end is announced with a notice that carries
 //! the workflow's answer. The script comes from the call (`script`), from a
 //! file (`scriptPath`, such as the copy every run saves) or from a saved
-//! workflow (`name`); `resumeFromRunId` replays the finished agent calls of
-//! an earlier run up to the first one that failed or is no longer the same
-//! call.
+//! workflow (`name`). `name` selects a saved workflow also beside `script`,
+//! whose text then is what runs, and a name no saved workflow has is an
+//! error; beside `scriptPath` it is not looked at. A run is named by the
+//! `meta.name` of its script. `resumeFromRunId` replays the finished agent
+//! calls of an earlier run up to the first one that failed or is no longer
+//! the same call.
 
 use super::{ApprovalDecision, RunRecord, WorkflowPlan, WorkflowRuntime};
 use crate::session_runner::WorkflowTurnStatus;
@@ -136,33 +139,43 @@ impl AgentTool for WorkflowTool {
             );
         }
         let cwd = session.working_folder();
-        let label = non_empty(args.name.as_deref());
+        let script = args.script.filter(|script| !script.trim().is_empty());
+        let script_path = non_empty(args.script_path.as_deref());
 
-        let source = if let Some(script) = args.script.filter(|script| !script.trim().is_empty()) {
+        // `name` selects a saved workflow, also beside `script`; only
+        // beside `scriptPath` it is not looked at.
+        let selected = match non_empty(args.name.as_deref()) {
+            Some(name) if script_path.is_none() => {
+                // The project's saved workflows come from where the host
+                // found its skills, with the host's trust, also while the
+                // session works in a worktree.
+                let (folder, trusted) = match session.agent_resources().project {
+                    Some(project) => (project.folder, project.trusted),
+                    None => {
+                        let trusted = crate::trust::resolve_non_interactive(
+                            &cwd,
+                            None,
+                            session.settings().default_project_trust,
+                        );
+                        (cwd.clone(), trusted)
+                    }
+                };
+                let saved = super::discover(&folder, trusted);
+                let found = saved
+                    .iter()
+                    .find(|workflow| workflow.name == name)
+                    .ok_or_else(|| unknown_saved(name, &saved, script.is_some()))?;
+                Some(found.path.clone())
+            }
+            _ => None,
+        };
+
+        let source = if let Some(script) = script {
             script
-        } else if let Some(path) = non_empty(args.script_path.as_deref()) {
+        } else if let Some(path) = script_path {
             read_script(&absolute(&cwd, path))?
-        } else if let Some(name) = label {
-            // The project's saved workflows come from where the host found
-            // its skills, with the host's trust, also while the session
-            // works in a worktree.
-            let (folder, trusted) = match session.agent_resources().project {
-                Some(project) => (project.folder, project.trusted),
-                None => {
-                    let trusted = crate::trust::resolve_non_interactive(
-                        &cwd,
-                        None,
-                        session.settings().default_project_trust,
-                    );
-                    (cwd.clone(), trusted)
-                }
-            };
-            let saved = super::discover(&folder, trusted);
-            let found = saved
-                .iter()
-                .find(|workflow| workflow.name == name)
-                .ok_or_else(|| unknown_saved(name, &saved))?;
-            read_script(&found.path)?
+        } else if let Some(path) = selected {
+            read_script(&path)?
         } else {
             anyhow::bail!(
                 "Give the script to run, the scriptPath of a saved script, or the name of a saved workflow."
@@ -180,10 +193,8 @@ impl AgentTool for WorkflowTool {
             None => Journal::default(),
         };
 
-        let mut plan = WorkflowPlan::from_script(&script);
-        if let Some(label) = label {
-            plan.name = label.to_string();
-        }
+        // The run has the name its script gives itself.
+        let plan = WorkflowPlan::from_script(&script);
         let workflow_name = plan.name.clone();
 
         // The question is withdrawn when the turn is stopped, or when the
@@ -279,7 +290,15 @@ fn read_script(path: &Path) -> anyhow::Result<String> {
     })
 }
 
-fn unknown_saved(name: &str, saved: &[super::SavedWorkflow]) -> anyhow::Error {
+/// The error for a `name` no saved workflow has. Beside a script
+/// (`with_script`) the model most likely meant to name its run, so the
+/// error says what names a run.
+fn unknown_saved(name: &str, saved: &[super::SavedWorkflow], with_script: bool) -> anyhow::Error {
+    if with_script {
+        return anyhow::anyhow!(
+            "No saved workflow is named '{name}'; name selects a saved workflow, so leave it out to run the script you gave, which is named by its meta.name."
+        );
+    }
     if saved.is_empty() {
         return anyhow::anyhow!(
             "No saved workflow is named '{name}', and none is saved in .super/workflows or ~/.super/agent/workflows."
@@ -296,8 +315,8 @@ fn unknown_saved(name: &str, saved: &[super::SavedWorkflow]) -> anyhow::Error {
 }
 
 /// Register the run as the session's background task with the run's id,
-/// named `name` while no other running task has that name: the call's
-/// `name` when it gave one, else the script's.
+/// named `name`, the name its script gives itself, while no other running
+/// task has that name.
 fn register(
     session: &crate::AgentSession,
     record: &RunRecord,
