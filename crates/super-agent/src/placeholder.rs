@@ -247,7 +247,7 @@ Guidelines:
 - IMPORTANT: Avoid using this tool to run `cat`, `head`, `tail`, `sed`, `awk`, or `echo` commands, unless explicitly instructed or after you have verified that a dedicated tool cannot accomplish your task. Instead, use the appropriate dedicated tool as this will provide a much better experience for the user.
 - Command output is displayed to you, not reliably to the user.
 - `timeout` is in milliseconds: default 120000, max 600000 for a foreground command.
-- `run_in_background` runs the command detached: it keeps running across turns and re-invokes you when it exits. With it, `timeout` is how long the command may run in the background (default 600000, max 7200000); at that limit it is stopped and you are re-invoked. No `&` needed. Foreground `sleep` is blocked; use Monitor with an until-loop to wait on a condition.
+- `run_in_background` runs the command detached: it keeps running across turns and re-invokes you when it exits. With it, `timeout` is how long the command may run in the background (default 600000, max 7200000); at that limit it is stopped and you are re-invoked. No `&` needed. Foreground `sleep` is blocked; use Monitor with an until-loop to wait on a condition, or, in a session without Monitor, `run_in_background` with an until-loop.
 
 # Git
 - Interactive flags (`-i`, e.g. `git rebase -i`, `git add -i`) are not supported in this environment.
@@ -375,7 +375,7 @@ Usage notes:
     - If waiting for a background task you started with `run_in_background`, you will be notified when it completes — do not poll.
     - If you must poll an external process, use a check command rather than sleeping first.
     - If you must sleep, keep the duration short to avoid blocking the user.
-  - A foreground command that does nothing but sleep is refused: to wait on a condition, use Monitor with a loop that ends when the condition holds.
+  - A foreground command that does nothing but sleep is refused: to wait on a condition, use Monitor with a loop that ends when the condition holds, or, in a session without Monitor, `run_in_background` with such a loop.
   - For git commands:
     - Prefer to create a new commit rather than amending an existing commit.
     - Before running destructive operations (e.g., git reset --hard, git push --force, git checkout --), consider whether there is a safer alternative that achieves the same goal. Only use destructive operations when they are truly the best approach.
@@ -470,7 +470,7 @@ Usage notes:
     - If waiting for a background task you started with `run_in_background`, you will be notified when it completes — do not poll.
     - If you must poll an external process, use a check command rather than sleeping first.
     - If you must sleep, keep the duration short to avoid blocking the user.
-  - A foreground command that does nothing but sleep is refused: to wait on a condition, use Monitor with a loop that ends when the condition holds.
+  - A foreground command that does nothing but sleep is refused: to wait on a condition, use Monitor with a loop that ends when the condition holds, or, in a session without Monitor, `run_in_background` with such a loop.
   - For git commands:
     - Prefer to create a new commit rather than amending an existing commit.
     - Before running destructive operations (e.g., git reset --hard, git push --force, git checkout --), consider whether there is a safer alternative that achieves the same goal. Only use destructive operations when they are truly the best approach.
