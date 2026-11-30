@@ -5731,6 +5731,11 @@ fn settings_picker(
             value: 14,
         },
         SelectItem {
+            label: "Dynamic workflow size".into(),
+            detail: Some(settings.workflows.effective_size().as_str().into()),
+            value: 18,
+        },
+        SelectItem {
             label: "Compaction method".into(),
             detail: Some(match settings.compaction.mode {
                 CompactionMode::Summary => "summary".into(),
@@ -7736,6 +7741,20 @@ fn apply_settings_selection(
     resources: &mut InteractiveResources,
     value: usize,
 ) {
+    if change_setting(app, session, resources, value) {
+        save_interactive_settings(app, session, resources);
+    }
+}
+
+/// Change the setting of the row `value` in `resources`, as choosing the
+/// row does. Returns whether a setting changed, so that there is something
+/// to save.
+fn change_setting(
+    app: &mut App,
+    session: &Arc<super_coding::AgentSession>,
+    resources: &mut InteractiveResources,
+    value: usize,
+) -> bool {
     match value {
         0 => {
             let levels = [
@@ -7837,7 +7856,7 @@ fn apply_settings_selection(
                 app.cells.push(Cell::Notice(
                     "turn Subagents on first. Dynamic workflows are built on them".into(),
                 ));
-                return;
+                return false;
             }
             resources.settings.workflows.enabled = !resources.settings.workflows.enabled;
         }
@@ -7850,7 +7869,7 @@ fn apply_settings_selection(
                     "Jev compaction needs TypeSafe credentials. Run /login typesafe or set TYPESAFE_API_KEY"
                         .into(),
                 ));
-                return;
+                return false;
             };
             resources.settings.compaction.mode = mode;
         }
@@ -7863,7 +7882,7 @@ fn apply_settings_selection(
                     "Jev dynamic reasoning was selected, but it needs a TypeSafe API key. Run /login typesafe or set TYPESAFE_API_KEY, then select it again"
                         .into(),
                 ));
-                return;
+                return false;
             };
             resources.settings.reasoning_effort.mode = mode;
         }
@@ -7873,9 +7892,15 @@ fn apply_settings_selection(
                 Mode::Advanced => Mode::Basic,
             };
         }
-        _ => return,
+        18 => {
+            // From the size in effect to the next one; the size is then
+            // one the user chose, medium too.
+            resources.settings.workflows.size =
+                Some(resources.settings.workflows.effective_size().next());
+        }
+        _ => return false,
     }
-    save_interactive_settings(app, session, resources);
+    true
 }
 
 fn switch_session(
@@ -11675,6 +11700,60 @@ mod tests {
         reopen_settings_picker(&mut app, &session, &resources, String::new(), 17);
         assert_eq!(detail(&mut app, 13).1, "on");
         assert_eq!(detail(&mut app, 14).1, "on · medium size");
+    }
+
+    /// The row sets `workflows.size`: each choice takes the next of small,
+    /// medium, large and unrestricted, starting from the size in effect.
+    #[test]
+    fn settings_picker_sets_the_dynamic_workflow_size() {
+        use super_coding::settings::WorkflowSize;
+        let session = test_session(super_coding::SessionManager::in_memory(Path::new(
+            "/synthetic",
+        )));
+        let mut app = test_app();
+        let mut resources = test_resources();
+        let detail = |app: &mut App| {
+            let picker = app.picker.as_mut().expect("settings picker");
+            assert!(picker.list.select_value(18));
+            let item = picker.list.current().unwrap();
+            (item.label.clone(), item.detail.clone().unwrap_or_default())
+        };
+
+        // Nobody chose a size: the row shows the one in effect.
+        assert_eq!(resources.settings.workflows.size, None);
+        open_settings_picker(&mut app, &session, &resources);
+        assert_eq!(
+            detail(&mut app),
+            ("Dynamic workflow size".into(), "medium".into())
+        );
+        let labels: Vec<String> = app
+            .picker
+            .as_ref()
+            .unwrap()
+            .list
+            .items
+            .iter()
+            .map(|item| item.label.clone())
+            .collect();
+        let switch = labels
+            .iter()
+            .position(|label| label == "Dynamic workflows")
+            .unwrap();
+        assert_eq!(labels[switch + 1], "Dynamic workflow size");
+
+        for (size, shown) in [
+            (WorkflowSize::Large, "large"),
+            (WorkflowSize::Unrestricted, "unrestricted"),
+            (WorkflowSize::Small, "small"),
+            (WorkflowSize::Medium, "medium"),
+        ] {
+            assert!(change_setting(&mut app, &session, &mut resources, 18));
+            assert_eq!(resources.settings.workflows.size, Some(size));
+            reopen_settings_picker(&mut app, &session, &resources, String::new(), 18);
+            assert_eq!(detail(&mut app).1, shown);
+        }
+        // The row needs neither of the switches.
+        assert!(!resources.settings.subagents.enabled);
     }
 
     #[test]
