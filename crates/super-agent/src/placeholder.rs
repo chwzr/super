@@ -641,7 +641,7 @@ If called outside an EnterWorktree session, the tool is a **no-op**: it reports 
 
 The user wants you to self-pace. Decide what makes the next iteration worth running — a passage of time, or an observable event.
 
-1. **Run the parsed prompt now.** If it's a slash command, invoke it via the Skill tool; otherwise act on it directly.
+1. **Run the parsed prompt now.** If it names a skill as `/name`, invoke it via the Skill tool; otherwise act on it directly.
 2. **If the next run is gated on an event** (CI finishing, a log line matching, a file changing, a PR comment) and no Monitor is already running for it: arm one now with `timeout_ms: 600000`. Its events arrive as `<task-notification>` messages and wake this loop immediately — you do not wait for the ScheduleWakeup deadline. A monitor expires after at most 10 minutes and tells you; on later iterations arm another only once the one you armed has ended.
 3. **Decide whether the loop continues.** If the task needs another iteration, call ScheduleWakeup with:
    - `delaySeconds`: with a Monitor armed this is the **fallback heartbeat** — how long to wait if no event fires (lean 1200–1800s; idle ticks more frequent than the task needs are pure overhead). Without a Monitor this is the cadence — pick based on what you observed. Read the tool's own description for cache-aware delay guidance.
