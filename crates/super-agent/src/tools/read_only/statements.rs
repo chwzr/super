@@ -272,7 +272,7 @@ impl Walk<'_> {
         // An assignment that can fail when the line runs, or to a name the
         // shell owns, stays visible as a command.
         if self.commands.len() == first
-            && (holds_arithmetic(node) || SHELL_OWNED.contains(&setting.name.as_str()))
+            && (holds_arithmetic(node, self.source) || SHELL_OWNED.contains(&setting.name.as_str()))
         {
             self.commands.push(Command::stand_in(self.text(node)));
         }

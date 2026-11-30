@@ -5,7 +5,7 @@ use tree_sitter::Node;
 
 use super::record::{Command, Refused, holds_placeholder};
 use super::scan;
-use super::tree::{any_node, children};
+use super::tree::{self, any_node, children};
 use super::value;
 use super::variables::{Variables, unsafe_number};
 use super::walk::Walk;
@@ -40,7 +40,7 @@ impl Walk<'_> {
         let mut redirects = Vec::new();
         for part in parts {
             // Arithmetic can fail when the line runs.
-            let can_fail = holds_arithmetic(part);
+            let can_fail = holds_arithmetic(part, self.source);
             any_can_fail |= can_fail;
             if matches!(part.kind(), "file_redirect" | "herestring_redirect") {
                 redirects.push(part);
@@ -190,9 +190,13 @@ impl Walk<'_> {
     }
 }
 
-/// Whether `node` or a node below it is arithmetic, `$(( … ))`.
-pub(crate) fn holds_arithmetic(node: Node<'_>) -> bool {
-    any_node(node, &|inner| inner.kind() == "arithmetic_expansion")
+/// Whether `node` or a node below it is arithmetic, `$(( … ))` or the
+/// old form `$[ … ]`. The tree is looked through only where the text holds
+/// the start of one.
+pub(crate) fn holds_arithmetic(node: Node<'_>, source: &str) -> bool {
+    let text = tree::text(node, source);
+    (text.contains("$((") || text.contains("$["))
+        && any_node(node, &|inner| inner.kind() == "arithmetic_expansion")
 }
 
 /// A command's text is put together again when it holds a `$` in front of a
@@ -270,6 +274,20 @@ mod tests {
     use super::super::tree;
     use super::super::walk::testing::{argv, commands, walked, walked_with};
     use super::*;
+
+    #[test]
+    fn arithmetic_is_found_wherever_it_stands_below_a_node() {
+        let holds = |line: &str| {
+            let parsed = tree::parse(line).expect("the line parses");
+            holds_arithmetic(parsed.root_node(), line)
+        };
+        assert!(holds("echo $((1+2))"));
+        assert!(holds("echo \"ab$[1+2]\""));
+        assert!(holds("echo \"ab$(echo \"cd$((1))\")\""));
+        assert!(!holds("echo ab \"$(ls)\""));
+        // The text holds the start of one, the tree holds none.
+        assert!(!holds("echo '$((1+2))'"));
+    }
 
     #[test]
     fn words_come_without_their_quotes() {

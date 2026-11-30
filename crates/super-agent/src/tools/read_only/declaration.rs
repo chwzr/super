@@ -40,7 +40,7 @@ impl Walk<'_> {
         variables: &mut Variables,
     ) -> Result<(), Refused> {
         let before = self.commands.len();
-        let can_fail = holds_arithmetic(node);
+        let can_fail = holds_arithmetic(node, self.source);
         let lookup = self.copy(variables)?;
         let doubts = self.quote_scan_doubts;
         let mut argv: Vec<String> = Vec::new();

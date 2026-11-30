@@ -37,7 +37,7 @@ impl Walk<'_> {
                 "command_substitution" => self.nested(part, variables)?,
                 _ => {
                     self.value(part, variables)?;
-                    may_expand |= holds_arithmetic(part)
+                    may_expand |= holds_arithmetic(part, self.source)
                         || scan::unquoted_pattern(self.text(part))
                         || self.can_expand(part);
                 }

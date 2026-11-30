@@ -291,7 +291,9 @@ impl<'source> Walk<'source> {
                 .commands
                 .last()
                 .is_some_and(|last| !last.settings.is_empty())
-            && files.iter().any(|file| holds_arithmetic(*file))
+            && files
+                .iter()
+                .any(|file| holds_arithmetic(*file, self.source))
         {
             return Err(Refused);
         }
