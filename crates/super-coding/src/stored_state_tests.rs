@@ -619,6 +619,66 @@ mod wakeups {
             "nothing continued it"
         );
     }
+
+    /// A round that a wake-up started brings that wake-up's prompt, and
+    /// brings it again when the session is loaded in the round's middle.
+    #[tokio::test(start_paused = true)]
+    async fn a_loop_cut_off_in_a_round_a_wake_up_started_brings_that_wake_ups_prompt_again() {
+        let stored = stored();
+        let goal = "watch the deploy";
+        let lane = round_text(goal);
+        let (stream, _) = lanes(vec![(
+            &lane,
+            vec![
+                Some(tool_call(
+                    "w1",
+                    "ScheduleWakeup",
+                    json!({"delaySeconds": 60, "reason": "it rolls out", "prompt": "watch the canary too"}),
+                )),
+                Some(text("round 1 done")),
+                // Round 2 is cut off while its first request runs.
+                None,
+            ],
+        )]);
+        let session = stored.session(Some(stream));
+        let job = session
+            .iterative_jobs()
+            .unwrap()
+            .start_self_paced(goal, Some(5))
+            .unwrap();
+        pass(1).await;
+        pass(61).await;
+        assert_eq!(job.snapshot().iteration, 2);
+        let file = file_of(&session);
+        let written = state_entries(&file, stored_state::WAKEUP_ENTRY);
+        let last = written.last().unwrap();
+        assert_eq!(last["loop"]["goal"], goal);
+        assert_eq!(last["loop"]["prompt"], "watch the canary too");
+        assert_eq!(last["loop"]["round"], 2);
+        assert_eq!(last["wakeup"], Value::Null);
+        // The first round brought the loop's own prompt: nothing to store.
+        let first = written
+            .iter()
+            .find(|entry| entry["loop"]["round"] == 1)
+            .unwrap();
+        assert_eq!(first["loop"].get("prompt"), None);
+        drop(job);
+        drop(session);
+
+        let (stream, _) = lanes(vec![(&lane, vec![Some(text("round 2 done"))])]);
+        let again = loaded(&file, &stored.root, &Events::default(), Some(stream));
+        again.resume_stored_work();
+        pass(1).await;
+        again.wait_for_background_work().await;
+        pass(1).await;
+        let rounds = custom(&again, LOOP_ROUND);
+        let (round, max_rounds, prompt, woken_by) = looped(rounds.last().unwrap()).unwrap();
+        assert_eq!(
+            (round, max_rounds, prompt.as_str()),
+            (2, 5, "watch the canary too")
+        );
+        assert!(woken_by.is_none(), "the round runs again without a wake-up");
+    }
 }
 
 mod reads {

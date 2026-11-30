@@ -19,11 +19,12 @@
 //!
 //! A self-paced loop (`/loop` without an interval in the advanced mode, see
 //! [`crate::iterative`]) runs in the session itself. Each round is a turn
-//! whose message is the loop's prompt ([`crate::notifications::loop_round`]).
-//! While a loop runs, a wake-up continues it: when it is due the next round
-//! starts. `stop` ends the loop, and so does a session that has nothing
-//! left to do (no turn, no queued entry, no running task) while no wake-up
-//! is pending for the loop.
+//! whose message is a prompt ([`crate::notifications::loop_round`]): the
+//! loop's own in its first round, and after that the one the wake-up
+//! brings that started the round. While a loop runs, a wake-up continues
+//! it: when it is due the next round starts. `stop` ends the loop, and so
+//! does a session that has nothing left to do (no turn, no queued entry, no
+//! running task) while no wake-up is pending for the loop.
 
 use crate::iterative::JobId;
 use crate::notifications::{Priority, wakeup_message};
@@ -55,9 +56,9 @@ pub struct WakeupInfo {
     /// The model marked this wake-up as a quiet one; shown and recorded,
     /// nothing else.
     pub noop: bool,
-    /// What the model asked to be brought back; every wake-up `schedule`
-    /// makes has one. A wake-up outside a loop brings exactly this; a
-    /// loop's next round brings the loop's prompt.
+    /// What the model asked to be brought back, and what the wake-up
+    /// brings: as a turn of its own outside a loop, as the next round's
+    /// prompt inside one. Every wake-up `schedule` makes has one.
     pub prompt: Option<String>,
     /// The self-paced loop it continues.
     pub job: Option<JobId>,
@@ -106,6 +107,16 @@ pub(crate) enum Decision {
     Stop,
 }
 
+/// How a loop's round starts, for its driver.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct RoundStart {
+    /// The wake-up that started it; none in the loop's first round and in
+    /// a round that runs again after the session was loaded.
+    pub woken: Option<WakeupInfo>,
+    /// The prompt it brings when that is not the loop's own.
+    pub prompt: Option<String>,
+}
+
 /// Where a loop's round stands, for its driver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct RoundState {
@@ -125,6 +136,10 @@ struct LoopState {
     job: JobId,
     /// The loop's prompt, for the session's stored state.
     goal: String,
+    /// The prompt the round it is in brought, when a wake-up brought it:
+    /// what the round brings again when the session is loaded in its
+    /// middle.
+    prompt: Option<String>,
     round: u32,
     max_rounds: u32,
     decision: Decision,
@@ -149,6 +164,9 @@ struct State {
 pub struct StoredLoop {
     pub job: JobId,
     pub goal: String,
+    /// The prompt the round it is in brought, when a wake-up brought it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
     /// The round it is in; 0 before its first.
     pub round: u32,
     pub max_rounds: u32,
@@ -169,6 +187,8 @@ pub struct StoredWakeups {
 #[derive(Debug, Clone, PartialEq)]
 pub struct RestoredLoop {
     pub goal: String,
+    /// The prompt the round it was in brought, when a wake-up brought it.
+    pub prompt: Option<String>,
     pub round: u32,
     pub max_rounds: u32,
     pub wakeup: Option<WakeupInfo>,
@@ -210,10 +230,10 @@ impl Wakeups {
         )
     }
 
-    /// Schedule a wake-up; it replaces the pending one. Its `prompt` must
-    /// not be empty, inside a loop as well as outside. While a self-paced
-    /// loop runs it continues the loop with its next round, unless the loop
-    /// ran its last round already; outside a loop it brings `prompt` back.
+    /// Schedule a wake-up; it replaces the pending one. It brings `prompt`
+    /// back, which must not be empty: outside a loop as a turn of its own,
+    /// and while a self-paced loop runs as the prompt of the loop's next
+    /// round, unless the loop ran its last round already.
     pub fn schedule(self: &Arc<Self>, request: WakeupRequest) -> Result<Scheduled, String> {
         let delay = Self::delay_for(request.delay_seconds).ok_or_else(|| {
             format!(
@@ -454,6 +474,7 @@ impl Wakeups {
             running_loop: state.running_loop.as_ref().map(|running| StoredLoop {
                 job: running.job,
                 goal: running.goal.clone(),
+                prompt: running.prompt.clone(),
                 round: running.round,
                 max_rounds: running.max_rounds,
             }),
@@ -495,6 +516,7 @@ impl Wakeups {
         let restored = self.state.lock().unwrap().restored.take()?;
         let running_loop = restored.running_loop.map(|stored| RestoredLoop {
             goal: stored.goal,
+            prompt: stored.prompt,
             round: stored.round,
             max_rounds: stored.max_rounds,
             wakeup: restored
@@ -517,7 +539,8 @@ impl Wakeups {
 
     /// Start the loop `restored` again as the job `job`: in its round, which
     /// the wake-up it had continues when it is due. Returns whether that
-    /// wake-up is pending; without one the round runs again.
+    /// wake-up is pending; without one the round runs again, with the
+    /// prompt it brought.
     pub(crate) fn resume_loop(
         self: &Arc<Self>,
         job: JobId,
@@ -535,6 +558,7 @@ impl Wakeups {
         state.running_loop = Some(LoopState {
             job,
             goal: restored.goal.clone(),
+            prompt: restored.prompt.clone(),
             round: restored.round,
             max_rounds: restored.max_rounds,
             decision: if waiting {
@@ -575,6 +599,7 @@ impl Wakeups {
         state.running_loop = Some(LoopState {
             job,
             goal: goal.to_string(),
+            prompt: None,
             round: 0,
             max_rounds,
             decision: Decision::Undecided,
@@ -588,20 +613,30 @@ impl Wakeups {
     }
 
     /// Round `round` of `job` starts: nothing is decided for it yet. Returns
-    /// the wake-up that started it.
-    pub(crate) fn begin_round(&self, job: JobId, round: u32) -> Option<WakeupInfo> {
+    /// the wake-up that started it and the prompt the round brings: the one
+    /// that wake-up holds, and in a round the session was loaded in the
+    /// middle of the one it brought before. `None` for the prompt means the
+    /// loop's own, as in its first round.
+    pub(crate) fn begin_round(&self, job: JobId, round: u32) -> RoundStart {
         let mut state = self.state.lock().unwrap();
-        let running = state
+        let Some(running) = state
             .running_loop
             .as_mut()
-            .filter(|running| running.job == job)?;
+            .filter(|running| running.job == job)
+        else {
+            return RoundStart::default();
+        };
         running.round = round;
         running.decision = Decision::Undecided;
         running.due = false;
         let woken = running.woken.take();
+        if let Some(prompt) = woken.as_ref().and_then(|wakeup| wakeup.prompt.clone()) {
+            running.prompt = Some(prompt);
+        }
+        let prompt = running.prompt.clone();
         drop(state);
         self.record();
-        woken
+        RoundStart { woken, prompt }
     }
 
     /// Where the current round of `job` stands; `None` once the loop is gone.

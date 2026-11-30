@@ -577,6 +577,61 @@ async fn a_round_lasts_while_its_background_work_runs_and_its_notice_can_continu
     assert_eq!(fixture.seen.count(&lane), 4);
 }
 
+/// Inside a loop the next round brings what the call's `prompt` holds, not
+/// the prompt the loop started with.
+#[tokio::test(start_paused = true)]
+async fn a_loops_next_round_brings_the_prompt_of_the_wake_up_that_starts_it() {
+    let goal = "check the deploy";
+    let fixture = fixture(vec![(
+        &round_text(goal),
+        vec![
+            wake_up(
+                "w1",
+                json!({"delaySeconds": 60, "reason": "it rolls out", "prompt": "check the deploy and the canary"}),
+            ),
+            Some(text("round 1 done")),
+            // Round 2 passes the loop's own prompt back again.
+            next_round("w2", goal),
+            Some(text("round 2 done")),
+            Some(text("all done")),
+        ],
+    )]);
+    let session = &fixture.session;
+    let lane = round_text(goal);
+    let job = session
+        .iterative_jobs()
+        .unwrap()
+        .start_self_paced(goal, None)
+        .unwrap();
+    pass(1).await;
+    pass(61).await;
+    pass(61).await;
+    finished(&job).await;
+    let requests = fixture.seen.of(&lane);
+    assert_eq!(requests.len(), 5);
+    let brought = |request: usize| {
+        requests[request]
+            .context
+            .messages
+            .iter()
+            .rev()
+            .find_map(user_text)
+            .unwrap()
+    };
+    assert_eq!(brought(0), round_text(goal));
+    assert_eq!(brought(2), round_text("check the deploy and the canary"));
+    assert_eq!(brought(4), round_text(goal));
+    // The round's message carries the prompt it brought, for clients.
+    let rounds = custom(session, LOOP_ROUND);
+    let prompts: Vec<String> = rounds
+        .iter()
+        .map(|round| looped(round).unwrap().2)
+        .collect();
+    assert_eq!(prompts, [goal, "check the deploy and the canary", goal]);
+    // The job keeps the prompt the loop was started with.
+    assert_eq!(job.snapshot().goal, goal);
+}
+
 /// Inside a loop a wake-up needs its prompt and its reason too: a call
 /// without one is refused and the loop goes on only with the next call.
 #[tokio::test(start_paused = true)]

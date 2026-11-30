@@ -5,10 +5,11 @@
 //! run their iterations back to back (or every interval) in a child session
 //! ([`IterativeRuntime::start`]). `/loop` without an interval in the advanced
 //! mode is self-paced ([`IterativeRuntime::start_self_paced`]): each round is
-//! a turn of the session itself, started with the loop's prompt
-//! ([`crate::notifications::loop_round`]), and the model decides with
-//! `ScheduleWakeup` when the next round comes or that the loop is over
-//! ([`crate::wakeup`]).
+//! a turn of the session itself, started with a prompt
+//! ([`crate::notifications::loop_round`]): the loop's own in its first
+//! round, and after that the one the model gave the wake-up that starts the
+//! round. The model decides with `ScheduleWakeup` when the next round comes
+//! or that the loop is over ([`crate::wakeup`]).
 
 use crate::agents::AgentOrigin;
 use crate::child_turn;
@@ -350,8 +351,9 @@ impl IterativeRuntime {
     }
 
     /// Start a self-paced loop with `goal` in the session itself: round 1
-    /// starts at once (after the turn that runs, if one does), and every
-    /// further round when the wake-up the model scheduled is due. It ends
+    /// starts at once (after the turn that runs, if one does) and brings
+    /// `goal`, and every further round starts when the wake-up the model
+    /// scheduled is due and brings that wake-up's prompt. It ends
     /// when the model stops it, when the session has nothing left to do and
     /// no wake-up is pending, or after `limit` rounds (at most
     /// [`MAX_ITERATIONS`], the default). A session runs one at a time.
@@ -654,14 +656,14 @@ async fn run_self_paced(job: Arc<JobRecord>, start: Start) {
         let tokens_before = session.totals().total_tokens;
         let entries_before = session.manager.lock().unwrap().entries().len();
         if !resumed {
-            let woken_by = wakeups.begin_round(job.id, round);
+            let start = wakeups.begin_round(job.id, round);
             session.queue_entry(
                 crate::notifications::loop_round(
                     job.id,
-                    &job.goal,
+                    start.prompt.as_deref().unwrap_or(&job.goal),
                     round,
                     limit,
-                    woken_by.as_ref(),
+                    start.woken.as_ref(),
                 ),
                 Priority::Later,
             );

@@ -25,7 +25,7 @@
 //!
 //! A wake-up that comes due ([`crate::wakeup`]) is queued as a message of
 //! type [`WAKEUP`] whose text is the prompt it brings back; a round of a
-//! self-paced loop as a message of type [`LOOP_ROUND`]: the loop's prompt
+//! self-paced loop as a message of type [`LOOP_ROUND`]: the round's prompt
 //! followed by the `Loop.self_paced_instructions` placeholder.
 
 use crate::iterative::JobId;
@@ -78,9 +78,11 @@ pub fn wakeup_message(wakeup: &WakeupInfo) -> AgentMessage {
 }
 
 /// The message that starts round `round` of the self-paced loop `job`: the
-/// loop's `prompt`, a blank line and the `Loop.self_paced_instructions`
-/// placeholder. Its details carry the loop, the round and, from the second
-/// round on, the wake-up that started it.
+/// round's `prompt`, a blank line and the `Loop.self_paced_instructions`
+/// placeholder. The prompt is the loop's own in its first round and after
+/// that the one the wake-up brings that started the round. Its details
+/// carry the loop, the round, the prompt and, from the second round on,
+/// that wake-up.
 pub fn loop_round(
     job: JobId,
     prompt: &str,
@@ -119,7 +121,7 @@ pub fn woken(message: &AgentMessage) -> Option<WakeupInfo> {
 }
 
 /// A round of a self-paced loop, from its message's details: the round,
-/// the most rounds, the loop's prompt and the wake-up that started it.
+/// the most rounds, the round's prompt and the wake-up that started it.
 pub fn looped(message: &AgentMessage) -> Option<(u32, u32, String, Option<WakeupInfo>)> {
     match message {
         AgentMessage::Custom(custom) if custom.custom_type == LOOP_ROUND => {
