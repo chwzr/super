@@ -170,6 +170,8 @@ impl AgentTool for WorkflowTool {
             _ => None,
         };
 
+        // Whether the model wrote the script's text in this call.
+        let written_in_call = script.is_some();
         let source = if let Some(script) = script {
             script
         } else if let Some(path) = script_path {
@@ -239,6 +241,20 @@ impl AgentTool for WorkflowTool {
                 return Err(error);
             }
         };
+        // The model wrote the text of the script in the call, so the copy
+        // the run saved counts as read by the session: Edit and Write take
+        // it without a Read first.
+        let file_read = match &record.script_path {
+            Some(path) if written_in_call => {
+                super_agent::tools::files::record_own_change(
+                    &session.file_state(),
+                    path,
+                    record.source.as_bytes(),
+                )
+                .await
+            }
+            _ => Value::Null,
+        };
         spawn_run(
             runtime.clone(),
             record.clone(),
@@ -258,14 +274,20 @@ impl AgentTool for WorkflowTool {
                 " It reuses the finished agent calls of run {run_id} up to the first call that failed or is no longer the same."
             ));
         }
+        let mut details = json!({
+            "runId": record.run_id,
+            "name": workflow_name,
+            "scriptPath": record.script_path,
+            "resumedFrom": resumed,
+        });
+        // As the file tools' results carry it, so that a session loaded
+        // again counts the script as read too.
+        if !file_read.is_null() {
+            details["fileRead"] = file_read;
+        }
         Ok(ToolResult {
             content: vec![super_ai::ContentBlock::text(text)],
-            details: json!({
-                "runId": record.run_id,
-                "name": workflow_name,
-                "scriptPath": record.script_path,
-                "resumedFrom": resumed,
-            }),
+            details,
             ..Default::default()
         })
     }

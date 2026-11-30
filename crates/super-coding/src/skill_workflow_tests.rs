@@ -1912,6 +1912,112 @@ async fn a_run_cut_off_by_the_end_of_its_process_is_announced_once_and_resumes_f
     assert_eq!(states.last().unwrap()["status"], "completed");
 }
 
+/// The script a run saves is in the session's folder of workflows, outside
+/// the folder the session works in, where Edit and Write change a file only
+/// after a read. The model wrote the script's text in its call, so the saved
+/// copy counts as read, also in the session loaded again; the copy of a run
+/// that got its script from a file does not.
+#[tokio::test]
+async fn the_script_a_run_saves_counts_as_read_when_the_call_gave_its_text() {
+    let work = tempfile::tempdir().unwrap();
+    let stored = tempfile::tempdir().unwrap();
+    let open = Arc::new(Notify::new());
+    let entered = Arc::new(AtomicBool::new(false));
+    let session = session_on(
+        SessionManager::create(work.path(), Some(stored.path().join("sessions"))).unwrap(),
+        work.path(),
+        settings(),
+        &open,
+        &entered,
+    );
+    let unread = work.path().join("unread.js");
+    std::fs::write(&unread, STEPS).unwrap();
+    let (stream, _seen) = lanes(vec![
+        (
+            "main",
+            vec![
+                Some(tool_call("w1", "Workflow", json!({"script": STEPS}))),
+                Some(tool_call(
+                    "w2",
+                    "Workflow",
+                    json!({"scriptPath": "unread.js"}),
+                )),
+                Some(text("started both")),
+            ],
+        ),
+        ("step one", vec![Some(text("one")), Some(text("one again"))]),
+        ("step two", vec![Some(text("two")), Some(text("two again"))]),
+    ]);
+    session.set_stream_fn(Some(stream));
+    session.set_turn_starter(Some(Arc::new(|_turn| {})));
+    session.prompt(vec![AgentMessage::user("main")]).await;
+    let runtime = session.workflows().unwrap();
+    eventually("both runs end", || {
+        let runs = runtime.summaries();
+        runs.len() == 2 && runs.iter().all(|run| run.status.is_finished())
+    })
+    .await;
+    let saved: Vec<PathBuf> = runtime
+        .summaries()
+        .iter()
+        .map(|run| runtime.get(run.id).unwrap().script_path.clone().unwrap())
+        .collect();
+    assert_eq!(saved.len(), 2);
+    // A file's key in the record of reads is its canonical path.
+    let key = super_agent::tools::path::file_key;
+    assert!(!key(&saved[0]).await.starts_with(key(work.path()).await));
+
+    // The call's result carries the read, so the session loaded again
+    // counts the script as read too.
+    let file = session
+        .manager
+        .lock()
+        .unwrap()
+        .session_file()
+        .unwrap()
+        .to_path_buf();
+    let rebuilt = super_agent::FileStates::new();
+    crate::stored_state::rebuild_reads(&SessionManager::open(&file).unwrap(), &rebuilt);
+    assert!(
+        rebuilt
+            .get(&key(&saved[0]).await)
+            .is_some_and(|read| read.whole)
+    );
+    assert!(rebuilt.get(&key(&saved[1]).await).is_none());
+
+    let edit = |path: &Path| {
+        let tool = session
+            .offered_tools()
+            .into_iter()
+            .find(|tool| tool.name() == "Edit")
+            .expect("Edit");
+        let args = json!({
+            "file_path": path,
+            "old_string": "'step two'",
+            "new_string": "'step two, revised'",
+        });
+        async move {
+            tool.execute("e1", args, CancellationToken::new(), None)
+                .await
+        }
+    };
+    edit(&saved[0])
+        .await
+        .expect("the script of the call counts as read");
+    assert!(
+        std::fs::read_to_string(&saved[0])
+            .unwrap()
+            .contains("'step two, revised'")
+    );
+    let refused = edit(&saved[1])
+        .await
+        .expect_err("the copy of a script from a file was never read");
+    assert!(
+        refused.to_string().contains("has not been read yet"),
+        "{refused}"
+    );
+}
+
 /// An agent's answer that is an error of its provider.
 fn provider_error(error: &str) -> AssistantMessage {
     let mut message = AssistantMessage::empty("openai-responses", "scripted", "scripted");

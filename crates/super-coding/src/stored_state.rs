@@ -88,7 +88,8 @@ pub fn record(manager: &mut SessionManager, custom_type: &str, data: Value) {
 
 /// Rebuild what a session loaded again had read, from its transcript, into
 /// `files`: every read that a `Read`, `Edit` or `Write` result on the
-/// session's active branch carries, with the modification time and size the
+/// session's active branch carries, and the one a `Workflow` result carries
+/// for the script its run saved, with the modification time and size the
 /// file had then, taken in the transcript's order by the record's own rule,
 /// so that what each file ends with is what the session had while it ran (a
 /// whole read stays when a read of a part of the unchanged file came after
@@ -107,7 +108,12 @@ pub fn rebuild_reads(manager: &SessionManager, files: &super_agent::FileStates) 
         else {
             continue;
         };
-        if result.is_error || !matches!(result.tool_name.as_str(), "Read" | "Edit" | "Write") {
+        if result.is_error
+            || !matches!(
+                result.tool_name.as_str(),
+                "Read" | "Edit" | "Write" | "Workflow"
+            )
+        {
             continue;
         }
         let Some((key, read)) = result
