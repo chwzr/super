@@ -24,15 +24,18 @@ macro_rules! regex {
     }};
 }
 
+mod builder;
 mod command;
 mod options;
 mod raw;
 mod record;
+mod redirect;
 mod rules;
 mod scan;
 mod tables;
 mod tree;
 mod value;
+mod variables;
 mod walk;
 mod words;
 
@@ -124,9 +127,7 @@ pub fn check(
         return ReadOnly::no(None, 0);
     };
     let root = parsed.root_node();
-    // The walk reads `home` from the stage on that follows variables.
-    let _ = home;
-    let Ok(analysis) = walk::walk(root, command) else {
+    let Ok(analysis) = walk::walk(root, command, &home.to_string_lossy()) else {
         return ReadOnly::no(None, 0);
     };
     let collected = analysis.commands.len();
@@ -295,6 +296,51 @@ mod tests {
         // limit, and a pipeline, whose commands all hang on one node.
         assert!(read_only(&vec!["id"; 200].join(" && ")));
         assert!(read_only(&vec!["id"; 2500].join("|")));
+    }
+
+    #[test]
+    fn the_home_folder_stands_for_a_variable_the_scan_of_the_line_cannot_see() {
+        assert!(read_only("echo \"xy`echo $HOME`\""));
+        assert!(!read_only("echo \"xy$(echo $HOME)\""));
+        let spaced = check(
+            "echo \"xy`echo $HOME`\"",
+            ShellKind::Posix,
+            &environment(),
+            Path::new("/Users/a b"),
+        );
+        assert_eq!(
+            spaced,
+            ReadOnly::No(NotReadOnly {
+                part: None,
+                commands: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn a_nested_command_is_judged_like_any_other() {
+        assert!(read_only("echo \"ab$(ls | wc -l)\""));
+        assert_eq!(
+            answer("echo \"ab$(ls; rm a.txt)\""),
+            ReadOnly::No(NotReadOnly {
+                part: Some("rm a.txt".to_string()),
+                commands: 3,
+            })
+        );
+    }
+
+    #[test]
+    fn here_documents_and_here_strings_pass_when_nothing_in_them_is_expanded() {
+        assert!(read_only("cat <<'EOF'\nhello\nEOF"));
+        assert!(!read_only("cat <<EOF\nhello\nEOF"));
+        assert!(read_only("wc -l <<< hello"));
+        assert!(!read_only("wc -l <<< \"$(pwd)\""));
+    }
+
+    #[test]
+    fn arithmetic_on_numbers_passes() {
+        assert!(read_only("echo $((1+2))"));
+        assert!(!read_only("echo $((x+1))"));
     }
 
     #[test]

@@ -109,6 +109,8 @@ pub(crate) struct Analysis {
     pub has_loop: bool,
     /// A word took the value the line had assigned to a variable.
     pub uses_assigned_value: bool,
+    /// The line read `$!` before it had sent anything to the background.
+    pub reads_unset_job_id: bool,
     /// A later pass of a loop would see other values than the first.
     pub later_loop_passes_differ: bool,
     /// A word of a `for` loop may reach the network. Only set on Windows,

@@ -11,7 +11,7 @@ use crate::tools::shell::ShellKind;
 /// How many lines of the corpus may still get another answer. Every stage
 /// of the build lowers this to what it reached; the last one brings it to
 /// zero.
-const MAY_DIFFER: usize = 61;
+const MAY_DIFFER: usize = 42;
 
 #[derive(Deserialize)]
 struct Line {
