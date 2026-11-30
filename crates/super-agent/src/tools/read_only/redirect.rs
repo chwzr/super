@@ -148,7 +148,7 @@ fn sets_a_descriptor_variable(node: Node<'_>, source: &str) -> bool {
     redirects && !(skipped && found.get(1).is_some())
 }
 
-impl Walk<'_> {
+impl<'source> Walk<'source> {
     /// One redirect to or from a file. `variables` is what the line has
     /// set where the target is read.
     pub(crate) fn redirect(
@@ -324,32 +324,51 @@ impl Walk<'_> {
 
     /// A here-document. It passes when the shell expands nothing in it:
     /// its start word is quoted, and no line of it could end it early. It
-    /// adds no redirect to the record of its command.
-    pub(crate) fn here_document(&self, node: Node<'_>) -> Result<(), Refused> {
-        let mut start = "";
+    /// adds no redirect to the record of its command. The answer is the
+    /// text of the here-document as the shell takes it.
+    ///
+    /// The grammar and the shell do not find the end of a here-document
+    /// the same way: the grammar ends it at the first line that starts
+    /// with the end word, also behind blanks, and reads quotes inside a
+    /// start word without quotes around it as part of the word. What the
+    /// grammar takes as text the shell may then run, and the other way
+    /// round. So a here-document passes only where both agree: the end
+    /// word stands alone on its line, and a start word behind a backslash
+    /// holds nothing else the shell reads.
+    pub(crate) fn here_document(&self, node: Node<'_>) -> Result<&'source str, Refused> {
+        let mut start = None;
         let mut body = None;
+        let mut end = None;
         let mut strips_tabs = false;
         for part in children(node) {
             match part.kind() {
-                "heredoc_start" => start = self.text(part),
+                "heredoc_start" => start = Some(part),
                 "heredoc_body" => body = Some(part),
+                "heredoc_end" => end = Some(part),
                 "<<-" => strips_tabs = true,
-                "heredoc_end" | "<<" | "file_descriptor" => {}
+                "<<" | "file_descriptor" => {}
                 // A redirect or a pipe after the start word, or other text
                 // on its line.
                 _ => return Err(Refused),
             }
         }
-        let body = body.ok_or(Refused)?;
-        let wrapped =
-            |quote: char| start.len() >= 2 && start.starts_with(quote) && start.ends_with(quote);
+        let (Some(start), Some(body), Some(end)) = (start, body, end) else {
+            return Err(Refused);
+        };
+        let written = self.text(start);
+        let wrapped = |quote: char| {
+            written.len() >= 2 && written.starts_with(quote) && written.ends_with(quote)
+        };
         let word = if wrapped('\'') || wrapped('"') {
-            let inside = &start[1..start.len() - 1];
+            let inside = &written[1..written.len() - 1];
             if inside.contains('\\') {
                 return Err(Refused);
             }
             inside
-        } else if let Some(rest) = start.strip_prefix('\\') {
+        } else if let Some(rest) = written.strip_prefix('\\') {
+            if rest.contains(['\\', '\'', '"', '$', '`', '(', ')', '<', '>', '|', '&', ';']) {
+                return Err(Refused);
+            }
             rest
         } else {
             // The shell expands the text of a here-document whose start
@@ -362,10 +381,48 @@ impl Walk<'_> {
         {
             return Err(Refused);
         }
-        if may_end_early(self.text(body), word, strips_tabs) {
+        let text = self
+            .here_document_text(start, end, word, strips_tabs)
+            .ok_or(Refused)?;
+        if may_end_early(text, word, strips_tabs) {
             return Err(Refused);
         }
-        Ok(())
+        Ok(text)
+    }
+
+    /// The text between the line of a here-document's start word and the
+    /// line of its end word. Nothing when the two lines are not what the
+    /// shell needs them to be: only blanks after the start word, and the
+    /// end word alone on its line, behind tabs only with `<<-`.
+    fn here_document_text(
+        &self,
+        start: Node<'_>,
+        end: Node<'_>,
+        word: &str,
+        strips_tabs: bool,
+    ) -> Option<&'source str> {
+        let source = self.source;
+        let after_start = source.get(start.end_byte()..)?;
+        let first_line = after_start.find('\n')?;
+        if !after_start[..first_line]
+            .chars()
+            .all(|c| c == ' ' || c == '\t')
+        {
+            return None;
+        }
+        let from = start.end_byte() + first_line + 1;
+        let before_end = source.get(..end.start_byte())?;
+        let to = before_end.rfind('\n')? + 1;
+        let indent = &before_end[to..];
+        let alone = self.text(end) == word
+            && (indent.is_empty() || (strips_tabs && indent.chars().all(|c| c == '\t')))
+            && source
+                .get(end.end_byte()..)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('\n'));
+        if !alone {
+            return None;
+        }
+        source.get(from..to)
     }
 
     /// A here-string, `<<< word`. Its word is resolved like any other, and
@@ -579,6 +636,57 @@ mod tests {
             assert!(found[0].redirects.is_empty(), "{line}");
             assert!(!found[0].words_as_written, "{line}");
         }
+    }
+
+    #[test]
+    fn a_here_document_gives_its_text_as_the_shell_takes_it() {
+        let text = |line: &str| {
+            let parsed = tree::parse(line).expect("the line parses");
+            let statement = children(parsed.root_node())[0];
+            let document = children(statement)
+                .into_iter()
+                .find(|part| part.kind() == "heredoc_redirect")
+                .expect("the statement has a here-document");
+            Walk::new(line, "/Users/tester")
+                .here_document(document)
+                .map(str::to_string)
+        };
+        assert_eq!(text("cat <<'EOF'\nhello\nEOF"), Ok("hello\n".to_string()));
+        assert_eq!(text("cat <<'EOF'\nEOF"), Ok(String::new()));
+        // The grammar's own node leaves out the blanks the text starts with.
+        assert_eq!(
+            text("cat <<'EOF'  \n\n  a\n b\nEOF\nls"),
+            Ok("\n  a\n b\n".to_string())
+        );
+        assert_eq!(text("cat <<-'EOF'\n\ta\n\t\tEOF"), Ok("\ta\n".to_string()));
+    }
+
+    #[test]
+    fn a_here_document_whose_end_word_does_not_stand_alone_on_its_line_is_refused() {
+        // The grammar ends the text at these lines, the shell does not.
+        assert_eq!(walked("cat <<'EOF'\nx\n  EOF\nEOF"), Err(Refused));
+        assert_eq!(walked("cat <<'EOF'\nx\n\tEOF\nEOF"), Err(Refused));
+        assert_eq!(walked("cat <<'EOF'\nx\nEOF \nid"), Err(Refused));
+        assert_eq!(walked("cat <<-'EOF'\nx\n \tEOF\nEOF"), Err(Refused));
+        assert!(walked("cat <<-'EOF'\nx\n\t\tEOF\nid").is_ok());
+        // What the shell would run must not hide in a word of a command
+        // the grammar puts together from the rest.
+        assert_eq!(
+            walked("cat <<'EOF'\n  EOF\necho '\nEOF\nrm a.txt\necho '"),
+            Err(Refused)
+        );
+    }
+
+    #[test]
+    fn a_start_word_behind_a_backslash_holds_nothing_else_the_shell_reads() {
+        assert!(walked("cat <<\\EOF\nx\nEOF").is_ok());
+        assert!(walked("cat <<\\E-O.F\nx\nE-O.F").is_ok());
+        // The shell takes the quotes out of the word, the grammar does not,
+        // so the two end the text at different lines.
+        assert_eq!(walked("cat <<\\EO'F'\nEOF\nrm a.txt\nEO'F'"), Err(Refused));
+        assert_eq!(walked("cat <<\\E\\OF\nx\nEOF"), Err(Refused));
+        assert_eq!(walked("cat <<\\EO\"F\"\nx\nEO\"F\""), Err(Refused));
+        assert_eq!(walked("cat <<\\E$x\nx\nE$x"), Err(Refused));
     }
 
     #[test]

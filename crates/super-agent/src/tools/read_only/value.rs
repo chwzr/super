@@ -299,16 +299,13 @@ impl Walk<'_> {
                     cat = true;
                 }
                 "heredoc_redirect" => {
-                    if self.here_document(part).is_err() {
+                    let Ok(text) = self.here_document(part) else {
+                        return CatForm::No;
+                    };
+                    if children(part).iter().any(|piece| piece.kind() == "<<-") {
                         return CatForm::No;
                     }
-                    for piece in children(part) {
-                        match piece.kind() {
-                            "<<-" => return CatForm::No,
-                            "heredoc_body" => body = Some(self.text(piece)),
-                            _ => {}
-                        }
-                    }
+                    body = Some(text);
                 }
                 _ => return CatForm::No,
             }
