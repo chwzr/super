@@ -8,7 +8,11 @@
 //! commands with a list of options that only read. One command that does not
 //! pass makes the whole line not read-only.
 //!
-//! The check has no side effects and reads nothing from disk.
+//! The check has no side effects and reads nothing from disk. Its work on
+//! one line is bounded: a line of more than 10,000 characters is not
+//! read-only, the parser is stopped when it goes astray, the walk counts
+//! its steps and gives up when they are used up, and the tree and the
+//! nesting it follows have a depth.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -156,7 +160,7 @@ pub fn check(command: &str, shell: Shell, environment: &HashSet<String>, home: &
         return ReadOnly::no(None, 0);
     };
     let root = parsed.root_node();
-    if shell.kind == ShellKind::Fish && fish_reads_a_quote_differently(root, command) {
+    if shell.kind == ShellKind::Fish && fish_reads_it_differently(root, command) {
         return ReadOnly::no(None, 0);
     }
     let Ok(analysis) = walk::walk(root, command, &home.to_string_lossy()) else {
@@ -197,17 +201,23 @@ fn double_bracket_test(node: tree_sitter::Node<'_>) -> Option<tree_sitter::Node<
     parts.into_iter().find_map(double_bracket_test)
 }
 
-/// Whether the line holds text in single quotes that fish reads in another
-/// way than the POSIX shells: fish takes a backslash in front of `'` or of
-/// a backslash as an escape there, so its quote may end somewhere else and
-/// what the tree shows as text may be a command to fish.
-fn fish_reads_a_quote_differently(root: tree_sitter::Node<'_>, source: &str) -> bool {
-    tree::any_node(root, &|node| {
-        node.kind() == "raw_string" && {
+/// Whether fish reads the line in another way than the tree shows it.
+///
+/// Inside single quotes fish takes a backslash in front of `'` or of a
+/// backslash as an escape, so its quote may end somewhere else. And fish
+/// knows no backticks, and reads `$(…)` inside double quotes only from its
+/// version 3.4 on: where it reads no nested command, the quotes inside one
+/// pair with the quotes around it. Either way what the tree shows as text
+/// may be a command to fish.
+fn fish_reads_it_differently(root: tree_sitter::Node<'_>, source: &str) -> bool {
+    tree::any_node(root, &|node| match node.kind() {
+        "raw_string" => {
             let text = tree::text(node, source);
             let inside = text.strip_prefix('\'').unwrap_or(text);
             inside.contains("\\\\") || inside.contains("\\'")
         }
+        "command_substitution" => true,
+        _ => false,
     })
 }
 
@@ -571,6 +581,29 @@ mod tests {
         // both, and so is one outside single quotes.
         assert!(answer_in(r"echo 'a\nb'", "fish").is_read_only());
         assert!(answer_in("echo \"a\\\\b\" 'c'", "fish").is_read_only());
+    }
+
+    #[test]
+    fn fish_reads_no_nested_command_where_the_posix_shells_do() {
+        // To fish a backtick is a character like any other: its first
+        // quote ends in front of `x`, and `id` is a command of the line.
+        // A fish before 3.4 reads the second line the same way.
+        for hidden in [
+            "echo \"ab`echo \"x ; id ; y\"`\"",
+            "echo \"ab$(echo \"x ; id ; y\")\"",
+        ] {
+            assert!(answer_in(hidden, "zsh").is_read_only(), "{hidden}");
+            assert_eq!(
+                answer_in(hidden, "fish"),
+                ReadOnly::No(NotReadOnly {
+                    part: None,
+                    commands: 0,
+                }),
+                "{hidden}"
+            );
+        }
+        assert!(!answer_in("echo \"ab$(ls)\"", "fish").is_read_only());
+        assert!(answer_in("echo 'ab$(ls)' \"cd\"", "fish").is_read_only());
     }
 
     #[test]
