@@ -330,8 +330,8 @@ async fn a_monitor_drops_events_beyond_its_budget_and_is_stopped_when_that_lasts
         Limits {
             group_window: Duration::from_millis(20),
             budget: 3,
-            refill: Duration::from_millis(450),
-            drop_limit: Duration::from_millis(1200),
+            refill: Duration::from_millis(1000),
+            drop_limit: Duration::from_millis(1500),
             quiet_pause: Duration::from_secs(60),
         },
     );
@@ -348,9 +348,10 @@ async fn a_monitor_drops_events_beyond_its_budget_and_is_stopped_when_that_lasts
     // The budget's three events pass at once; after them one passes each
     // time the budget gained one, and the others are dropped.
     let events = events_of(&messages);
-    assert_eq!(events[..3], ["line 1", "line 2", "line 3"]);
+    let lines: Vec<&str> = events.iter().flat_map(|event| event.lines()).collect();
+    assert_eq!(lines[..3], ["line 1", "line 2", "line 3"]);
     assert!(events.len() > 3, "{events:?}");
-    assert!(events.len() < 12, "most events were dropped: {events:?}");
+    assert!(lines.len() < 20, "most lines were dropped: {lines:?}");
     // What was dropped is told before the next event that passes: the
     // agent gets the text of the slot with the number, clients one line.
     let said = monitor_notices_of(&messages);
