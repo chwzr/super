@@ -1019,15 +1019,16 @@ The canonical multi-stage pattern — pipeline by default, each dimension verifi
     phases: [{ title: 'Review' }, { title: 'Verify' }],
   }
   const DIMENSIONS = [{key: 'bugs', prompt: '...'}, {key: 'perf', prompt: '...'}]
+  const verify = f => {
+    const verdict = await agent(`Adversarially verify: ${f.title}`, {label: `verify:${f.file}`, phase: 'Verify', schema: VERDICT_SCHEMA})
+    return verdict === null ? null : {title: f.title, file: f.file, verdict}
+  }
   const results = await pipeline(
     DIMENSIONS,
     d => agent(d.prompt, {label: `review:${d.key}`, phase: 'Review', schema: FINDINGS_SCHEMA}),
-    review => parallel(review.findings.map(f => () =>
-      agent(`Adversarially verify: ${f.title}`, {label: `verify:${f.file}`, phase: 'Verify', schema: VERDICT_SCHEMA})
-        .then(v => ({...f, verdict: v}))
-    ))
+    review => parallel(review.findings.map(f => () => verify(f)))
   )
-  const confirmed = results.flat().filter(Boolean).filter(f => f.verdict?.isReal)
+  const confirmed = results.flat().filter(Boolean).filter(f => f.verdict.isReal)
   return { confirmed }
   // Dimension 'bugs' findings verify while dimension 'perf' is still reviewing. No wasted wall-clock.
 
