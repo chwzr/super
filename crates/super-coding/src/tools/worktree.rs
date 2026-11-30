@@ -18,8 +18,8 @@
 //! unless git refuses to delete that; it is refused while the worktree has
 //! changes and `discard_changes` is not set, while a background task
 //! started in it still runs, and for a worktree the session entered by its
-//! path, which it did not make. [`exit_worktree`] is the same step for a
-//! session that ends.
+//! path, whoever made it. [`exit_worktree`] is the same step for a session
+//! that ends.
 
 use crate::session_runner::AgentSession;
 use crate::worktree::{self, Changes, EnteredWorktree};
@@ -66,15 +66,17 @@ pub struct Exited {
 
 /// Leave the worktree `EnterWorktree` moved this session into: keep it, or
 /// remove it with its branch, and go back to the folder the session worked
-/// in before. `remove` is only for a worktree `EnterWorktree` made: for one
-/// the session entered by its path it is refused, and `keep` is the way
-/// back. `remove` is also refused while the worktree has uncommitted files
-/// or commits after the one it started from, unless `discard_changes` is
-/// set, and while a background task started in it still runs. When git
-/// refuses to delete the branch after the folder is gone, the branch is
-/// kept, the session goes back all the same, and the result says so. A
-/// session in no worktree is left as it is, and the result says so. Runs
-/// git and blocks: call it from a blocking thread in async code.
+/// in before. `remove` is only for a worktree the session is in since
+/// `EnterWorktree` made it: for one the session entered by its path it is
+/// refused, also when the session made it earlier and came back to it, and
+/// `keep` is the way back. `remove` is also refused while the worktree has
+/// uncommitted files or commits after the one it started from, unless
+/// `discard_changes` is set, and while a background task started in it
+/// still runs. When git refuses to delete the branch after the folder is
+/// gone, the branch is kept, the session goes back all the same, and the
+/// result says so. A session in no worktree is left as it is, and the
+/// result says so. Runs git and blocks: call it from a blocking thread in
+/// async code.
 pub fn exit_worktree(
     session: &AgentSession,
     action: ExitAction,
@@ -89,11 +91,11 @@ pub fn exit_worktree(
     let path = entered.worktree.path.display().to_string();
     let original = entered.original.display().to_string();
     if !entered.created {
-        // The session did not make it: it can go back, and the worktree
-        // stays.
+        // Entered by its path: the session can go back, and the worktree
+        // stays, also one the session made earlier and came back to.
         if action == ExitAction::Remove {
             return Err(format!(
-                "The session entered the worktree {path} by its path and did not make it, so ExitWorktree does not remove it. Use action keep to go back to {original}; git worktree remove deletes a worktree."
+                "The session entered the worktree {path} by its path, so ExitWorktree does not remove it. Use action keep to go back to {original}; git worktree remove deletes a worktree."
             ));
         }
         session.leave_worktree();

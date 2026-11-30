@@ -1463,7 +1463,8 @@ or `Bash`. A subagent has none of them.
 - `ExitWorktree` takes the session back to the folder it worked in before
   it entered a worktree. `action` `keep` leaves the worktree and its branch.
   `remove` deletes both, and is only for a worktree `EnterWorktree` made in
-  this session: for one the session entered by its path it is refused, and
+  this session: for one the session entered by its path it is refused, also
+  when the session made it earlier and came back to it by its path, and
   `keep` is the way back. `remove` is also refused while the worktree has
   uncommitted files or commits after the one it started from, unless
   `discard_changes` is set, and while a background task started in it still

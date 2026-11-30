@@ -358,8 +358,8 @@ async fn an_existing_worktree_is_entered_by_its_path_and_only_keep_leaves_it() {
     assert!(!state.created);
     assert_eq!(session.working_folder(), other);
 
-    // The session did not make it, so it does not remove it, also not with
-    // discard_changes.
+    // The session entered it by its path, so it does not remove it, also not
+    // with discard_changes.
     std::fs::write(other.join("work.txt"), "work\n").unwrap();
     for discard in [false, true] {
         let refused = exit(
@@ -371,7 +371,7 @@ async fn an_existing_worktree_is_entered_by_its_path_and_only_keep_leaves_it() {
         assert_eq!(
             refused,
             format!(
-                "The session entered the worktree {} by its path and did not make it, so ExitWorktree does not remove it. Use action keep to go back to {}; git worktree remove deletes a worktree.",
+                "The session entered the worktree {} by its path, so ExitWorktree does not remove it. Use action keep to go back to {}; git worktree remove deletes a worktree.",
                 other.display(),
                 root.display()
             )
@@ -512,18 +512,26 @@ async fn in_a_worktree_path_switches_into_another_one_and_the_earlier_one_stays(
     );
     assert_eq!(state.original, *root);
 
-    // Only the worktree the session is in now is its worktree: remove is
-    // refused for it, and keep takes the session to where it started.
+    // Only the worktree the session is in now is its worktree. The session
+    // made it and came back to it by its path, and the refusal says no more
+    // than that: remove is refused for it, and keep takes the session to
+    // where it started.
     let refused = exit(
         &session,
         json!({"action": "remove", "discard_changes": true}),
     )
     .await
     .unwrap_err();
-    assert!(
-        refused.contains("by its path and did not make it"),
-        "{refused}"
+    assert_eq!(
+        refused,
+        format!(
+            "The session entered the worktree {} by its path, so ExitWorktree does not remove it. Use action keep to go back to {}; git worktree remove deletes a worktree.",
+            first.display(),
+            root.display()
+        )
     );
+    assert!(session.worktree().is_some());
+    assert!(first.exists());
     let kept = exit(&session, json!({"action": "keep"})).await.unwrap();
     assert_eq!(
         result_text(&kept),

@@ -323,7 +323,7 @@ pub fn head_commit(folder: &Path) -> Result<String> {
 }
 
 /// The worktree at `path` as it is now, for a session that enters a
-/// worktree it did not make: its branch (`HEAD` when it is detached), its
+/// worktree by its path: its branch (`HEAD` when it is detached), its
 /// current commit as the one it started from, and `project` as the working
 /// tree its commands run in.
 pub fn describe(path: &Path, project: &Path) -> Result<Worktree> {
