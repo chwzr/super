@@ -411,9 +411,15 @@ An `EnterWorktree` call's `details.worktree` has `worktree` (`path`,
 `branch`, `base`, `project`), `created` (`false` for a worktree entered by
 its `path`), `original` (the folder the session goes back to) and
 `enteredAt`, and `details.start` is the ref a new branch started from
-(`refs/remotes/origin/<branch>`, or `null` for `HEAD`). An `ExitWorktree`
+(`refs/remotes/origin/<branch>`, or `null` for `HEAD`). A name with `/`
+gets `+` in its place in `path` and `branch`. A session that switches from
+one worktree into another with `path` keeps its `original`, and the
+worktree it left stays on disk. An `ExitWorktree`
 call's `details` carry `action`, `left` (whether the session left a
-worktree) and `worktree`, and `removed` for a removed one. While a session
+worktree) and `worktree`, `removed` for a removed one, and `branchKept`
+(`true`) when git refused to delete the removed worktree's branch. `keep`
+also takes the session back from a worktree it entered by its `path`;
+`remove` fails for one. While a session
 works in a worktree, its tools, the agents it starts and the working
 directory in its system prompt use the worktree. Each move is the event
 `worktree_changed`, with `folder` (the folder the session works in now) and

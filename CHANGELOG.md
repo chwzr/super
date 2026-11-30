@@ -240,11 +240,16 @@
   has one pending wake-up, which keeps a session in the daemon loaded.
 - `EnterWorktree` and `ExitWorktree`, in the advanced mode, move the session
   into a git worktree and back: a new one under `.super/worktrees/` on a new
-  branch, or one of the repository that exists. While the session is there,
-  `Bash`, the file tools, its agents and the working directory in its system
-  prompt use the worktree. `ExitWorktree` keeps or removes a worktree it
-  made, and does not remove one with uncommitted files or new commits unless
-  told to discard them, nor one where a background task still runs.
+  branch, or one that exists, of the session's repository or of a repository
+  nested inside the session's folder. A name may hold `/`, which the folder
+  and the branch carry as `+`. While the session is there, `Bash`, the file
+  tools, its agents and the working directory in its system prompt use the
+  worktree, and with `path` it switches into another worktree under
+  `.super/worktrees/` of the same repository. `ExitWorktree` takes the
+  session back and keeps the worktree, or removes one `EnterWorktree` made:
+  not one with uncommitted files or new commits unless told to discard
+  them, nor one where a background task still runs. A branch git refuses to
+  delete is kept, and the result says so.
 - The `worktree.baseRef` setting: `fresh`, the default, starts a new
   worktree's branch from the remote's default branch, fetched first; `head`
   from `HEAD`. Agents with `isolation: "worktree"` follow it too.
@@ -255,7 +260,8 @@
 - Rust SDK: `AgentSession::wakeups`, `worktree`, `working_folder`,
   `enter_worktree` and `leave_worktree`, `IterativeRuntime::start_self_paced`,
   `Session::settle_worktree`, `super_sdk::worktree_exit_request`,
-  `super_coding::worktree::{start_point, changes, list, describe, top}`, and
+  `super_coding::worktree::{start_point, changes, list, describe, top,
+  remove_folder, delete_branch, flat_name}`, and
   the messages `wakeup` and `loop_round` (`super_coding::notifications`).
 - A session that works in a worktree works there again when it is opened
   again (`super -c`, `--session`, the daemon, `/remote`, `switch_session`);

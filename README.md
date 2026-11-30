@@ -1443,21 +1443,33 @@ or `Bash`. A subagent has none of them.
   worktree itself when the repository is bare and has no main working
   tree), on the new
   branch `worktree-<name>`; without a name it gets eight
-  random letters and digits. With `path` it enters a worktree of the same
-  repository that exists. From then on `Bash`, the file tools and the
-  working directory in the system prompt use the worktree, and so do the
-  subagents the session starts, your `!command` and a client's `bash`
-  command. A session in a worktree cannot enter another
-  one. The session remembers its worktree: opened again (`super -c`,
-  `--session`, the daemon), it works there again, or in its own folder with a
-  line that says so when the worktree's folder is gone.
-- `ExitWorktree` takes the session back to its folder. It acts only on a
-  worktree `EnterWorktree` made in this session; for one it entered by its
-  path it does nothing. `action` `keep` leaves the worktree and its branch;
-  `remove` deletes both. `remove` is refused while the worktree has
+  random letters and digits. A name may hold `/`: each part between slashes
+  takes letters, digits, dots, underscores and dashes, and the whole name
+  at most 64 characters. The folder and the branch get `+` in place of `/`,
+  so `feature/x` gets the folder `.super/worktrees/feature+x` and the branch
+  `worktree-feature+x`. With `path` it enters a worktree that exists and
+  that `git worktree list` shows: one of the session's repository, or one
+  of a repository nested inside the session's folder, also when that folder
+  is no repository itself and only holds repositories. From then on `Bash`,
+  the file tools and the working directory in the system prompt use the
+  worktree, and so do the subagents the session starts, your `!command` and
+  a client's `bash` command. A session in a worktree makes no new one. With
+  `path` it switches into another worktree under `.super/worktrees/` of the
+  same repository; the earlier one stays as it is, and only the new one is
+  the session's worktree from then on. The session remembers its worktree:
+  opened again (`super -c`, `--session`, the daemon), it works there again,
+  or in its own folder with a line that says so when the worktree's folder
+  is gone.
+- `ExitWorktree` takes the session back to the folder it worked in before
+  it entered a worktree. `action` `keep` leaves the worktree and its branch.
+  `remove` deletes both, and is only for a worktree `EnterWorktree` made in
+  this session: for one the session entered by its path it is refused, and
+  `keep` is the way back. `remove` is also refused while the worktree has
   uncommitted files or commits after the one it started from, unless
   `discard_changes` is set, and while a background task started in it still
-  runs.
+  runs. When git refuses to delete the branch, for example because another
+  working tree has it checked out, the worktree is removed, the branch is
+  kept, and the result says so.
 
 `worktree.baseRef` chooses where a new worktree's branch starts, for
 `EnterWorktree` and for subagents with `isolation` set to `worktree`:

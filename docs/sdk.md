@@ -493,7 +493,11 @@ work there. `AgentSession::worktree()` returns the `EnteredWorktree`
 (`worktree`, `created`, `original`, `enteredAt`), `working_folder()` the
 folder it works in, and a host can move a session itself with
 `enter_worktree` and `leave_worktree`. `ExitWorktree` goes back, keeping or
-removing the worktree (`super_coding::tools::worktree::exit_worktree`). A
+removing the worktree (`super_coding::tools::worktree::exit_worktree`); it
+removes only a worktree `EnterWorktree` made, and keeps a branch git refuses
+to delete (`worktree::remove_folder`, then `worktree::delete_branch`). A
+worktree's name may hold `/`, which its folder and its branch carry as `+`
+(`worktree::flat_name`). A
 new conversation (`replace_manager`) starts in the session folder again; the
 worktree stays on disk. Each move emits `SessionEvent::WorktreeChanged`.
 
