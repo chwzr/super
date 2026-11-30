@@ -1599,7 +1599,9 @@ impl AgentSession {
                     ..
                 } => (
                     target.parent_id().map(str::to_string),
-                    Some(user.content.as_text()),
+                    // What the user typed, where the session made
+                    // something else of it for the model.
+                    Some(user.typed.clone().unwrap_or_else(|| user.content.as_text())),
                 ),
                 _ => (Some(target_id.to_string()), None),
             };

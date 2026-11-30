@@ -475,6 +475,28 @@ async fn a_typed_skill_command_reaches_the_model_as_the_skill_and_clients_as_typ
         })
         .unwrap();
     assert_eq!(first.typed.as_deref(), Some("/review src/a.rs"));
+
+    // Going back to the message to write it anew gives the editor what was
+    // typed, not the skill.
+    let first_id = session
+        .manager
+        .lock()
+        .unwrap()
+        .entries()
+        .iter()
+        .find_map(|entry| match entry {
+            crate::SessionEntry::Message {
+                message: AgentMessage::User(_),
+                ..
+            } => Some(entry.id().to_string()),
+            _ => None,
+        })
+        .unwrap();
+    let moved = session
+        .navigate_tree(&first_id, false, None, CancellationToken::new())
+        .await
+        .unwrap();
+    assert_eq!(moved.editor_text.as_deref(), Some("/review src/a.rs"));
 }
 
 #[tokio::test]
