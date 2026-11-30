@@ -371,6 +371,7 @@ pub(crate) mod tests {
     }
 
     /// The width of a JPEG, which says which page a stand-in drew.
+    #[cfg(unix)]
     pub(crate) fn width(image: &[u8]) -> u32 {
         image::ImageReader::new(std::io::Cursor::new(image))
             .with_guessed_format()

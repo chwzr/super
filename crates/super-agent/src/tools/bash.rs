@@ -132,7 +132,8 @@ impl BashTool {
             shell.reset();
             false
         } else if ended.starts_with(&root) {
-            // A shell cannot start in a `\\?\` path.
+            // Kept without the `\\?\` of a canonical Windows path, which
+            // Git Bash cannot enter.
             shell.set(Some(path::without_verbatim_prefix(&ended)));
             false
         } else {
