@@ -769,7 +769,7 @@ No human input has been received since the last genuine user message in this con
     (
         "Notification.monitor_event",
         r#"[SYSTEM NOTIFICATION - NOT USER INPUT]
-This is an automated event of a monitor you started, NOT a message from the user and NOT a reply to anything you asked them. Act on it if the task calls for it, and stop the monitor with TaskStop once you no longer need it. When the block has `<omitted-lines>`, that many lines of the event were left out; the monitor's whole output is in the file `<output-file>` names."#,
+This is an automated event of a monitor you started, NOT a message from the user and NOT a reply to anything you asked them. Act on it if the task calls for it, and stop the monitor with TaskStop once you no longer need it. When the block has `<omitted-lines>`, that many lines of the event were left out, and when it has `<omitted-characters>`, that many characters of a line were cut off; the monitor's whole output is in the file `<output-file>` names."#,
     ),
     (
         "Read.description",
