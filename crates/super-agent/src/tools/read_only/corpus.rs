@@ -51,7 +51,7 @@ fn environment() -> HashSet<String> {
 #[test]
 fn the_corpus_gets_the_recorded_answers() {
     let lines = lines();
-    assert_eq!(lines.len(), 3043);
+    assert_eq!(lines.len(), 5143);
     let names = environment();
     let home = Path::new("/Users/tester");
     let mut differing = Vec::new();
