@@ -203,6 +203,13 @@ impl Variables {
         self.values.insert(name.to_string(), value.into());
     }
 
+    /// Whether the line has set `name` to a text the walk knows: a value
+    /// without a placeholder.
+    pub(crate) fn knows(&self, name: &str) -> bool {
+        self.get(name)
+            .is_some_and(|value| !holds_placeholder(value))
+    }
+
     /// Notes that `name` is set to something the walk does not know. A
     /// name that may or may not be set stays that way.
     pub(crate) fn mark_unknown(&mut self, name: &str) {
@@ -815,6 +822,15 @@ mod tests {
         assert_eq!(variables.get("x"), Some(UNCERTAIN));
         assert_eq!(variables.get("y"), Some(TRACKED_UNKNOWN));
         assert_eq!(variables.get("z"), Some(TRACKED_UNKNOWN));
+    }
+
+    #[test]
+    fn the_walk_knows_a_value_without_a_placeholder() {
+        let variables = map(&[("x", "a"), ("empty", ""), ("y", TRACKED_UNKNOWN)]);
+        assert!(variables.knows("x"));
+        assert!(variables.knows("empty"));
+        assert!(!variables.knows("y"));
+        assert!(!variables.knows("z"));
     }
 
     #[test]

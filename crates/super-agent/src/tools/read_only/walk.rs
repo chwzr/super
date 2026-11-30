@@ -6,6 +6,8 @@
 //! words of a command. Every other kind of statement is refused, so a line
 //! that holds one is not read-only yet.
 
+use std::collections::HashSet;
+
 use tree_sitter::Node;
 
 use super::raw;
@@ -52,6 +54,8 @@ pub(crate) struct Walk<'source> {
     pub(crate) background_seen: bool,
     /// The line read `$!` before it had sent anything to the background.
     pub(crate) reads_unset_job_id: bool,
+    /// The names the line set to nothing or took away with `unset`.
+    pub(crate) set_or_unset: HashSet<String>,
     /// How many nested commands the walk is inside of.
     nesting: usize,
 }
@@ -94,6 +98,7 @@ impl<'source> Walk<'source> {
             uses_assigned_value: false,
             background_seen: false,
             reads_unset_job_id: false,
+            set_or_unset: HashSet::new(),
             nesting: 0,
         }
     }

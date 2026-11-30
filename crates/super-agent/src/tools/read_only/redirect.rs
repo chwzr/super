@@ -296,8 +296,16 @@ impl<'source> Walk<'source> {
             return Err(Refused);
         }
         let mut records = Vec::new();
-        for file in files {
-            records.push(self.redirect(file, &targets)?);
+        for file in &files {
+            records.push(self.redirect(*file, &targets)?);
+        }
+        // The shells differ on the value a redirect gets for a variable
+        // the command it hangs on sets.
+        if added
+            && let Some(last) = self.commands.last()
+            && self.redirect_reads_own_setting(&files, &last.argv, &last.settings)
+        {
+            return Err(Refused);
         }
         for document in &documents {
             self.here_document(*document)?;

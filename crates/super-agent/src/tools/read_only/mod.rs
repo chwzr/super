@@ -26,6 +26,7 @@ macro_rules! regex {
 
 mod builder;
 mod command;
+mod names;
 mod options;
 mod raw;
 mod record;
@@ -38,6 +39,7 @@ mod value;
 mod variables;
 mod walk;
 mod words;
+mod writes;
 
 #[cfg(test)]
 mod corpus;

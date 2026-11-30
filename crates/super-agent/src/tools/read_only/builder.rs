@@ -9,6 +9,7 @@ use super::tree::{any_node, children};
 use super::value;
 use super::variables::{Variables, unsafe_number};
 use super::walk::Walk;
+use super::writes::Run;
 
 impl Walk<'_> {
     /// One simple command: its settings, its words and its redirects.
@@ -30,12 +31,19 @@ impl Walk<'_> {
             .then(|| variables.clone());
         let expansions = (self.expansions, self.bodies_as_text);
         let doubts = self.quote_scan_doubts;
+        let after_another = !self.commands.is_empty();
         let mut command = Command::default();
         let mut patterns = Vec::new();
         let mut later_setting_can_fail = false;
+        let mut any_can_fail = false;
+        let mut redirects = Vec::new();
         for part in parts {
             // Arithmetic can fail when the line runs.
             let can_fail = holds_arithmetic(part);
+            any_can_fail |= can_fail;
+            if matches!(part.kind(), "file_redirect" | "herestring_redirect") {
+                redirects.push(part);
+            }
             match part.kind() {
                 "variable_assignment" => {
                     // The shell sees the settings in front of this one, the
@@ -101,12 +109,25 @@ impl Walk<'_> {
                 _ => return Err(Refused),
             }
         }
+        // The shells differ on the value a redirect gets for a variable
+        // its own command sets.
+        if before.is_some()
+            && self.redirect_reads_own_setting(&redirects, &command.argv, &command.settings)
+        {
+            return Err(Refused);
+        }
         if later_setting_can_fail {
             return Err(Refused);
         }
-        // What the command itself writes into variables (`read`, `cd`,
-        // `printf -v` and the like) is not followed yet, and neither is a
-        // redirect that reads a variable the same command sets.
+        self.writes(
+            &Run {
+                argv: &command.argv,
+                settings: &command.settings,
+                after_another,
+                can_fail: any_can_fail,
+            },
+            variables,
+        )?;
         if let Some(before) = &before {
             variables.doubt_what_changed_since(before);
         }
@@ -155,7 +176,7 @@ impl Walk<'_> {
 
     /// Whether the shell may expand the word of this node into file names,
     /// judged by the node's type.
-    fn can_expand(&self, node: Node<'_>) -> bool {
+    pub(crate) fn can_expand(&self, node: Node<'_>) -> bool {
         match node.kind() {
             "word" | "number" => value::holds_unescaped(self.text(node), &['*', '?', '[']),
             "string" | "raw_string" | "simple_expansion" | "arithmetic_expansion" => false,
