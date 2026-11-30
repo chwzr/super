@@ -1287,7 +1287,8 @@ PowerShell or cmd, and works the same way in both modes.
 - `timeout` is in milliseconds, 120,000 (two minutes) by default and 600,000
   at most. A command that starts with a sleep of 25 seconds or more, such as
   `sleep 30` or `sleep 60 && make`, is refused; it can wait in the background
-  instead. A shorter sleep runs.
+  instead. A shorter sleep runs. Under PowerShell `Start-Sleep` counts as a
+  sleep too.
 - In the main session a `cd` carries over to the next command while it stays
   inside the session folder, with a POSIX shell or fish on macOS and Linux.
   A command that ends outside it puts the shell back in the session folder.

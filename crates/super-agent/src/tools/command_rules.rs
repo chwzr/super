@@ -28,6 +28,8 @@ pub const LONG_SLEEP_SECONDS: f64 = 25.0;
 /// first part is `sleep N` with a plain number of [`LONG_SLEEP_SECONDS`] or
 /// more, alone or followed by more, as in `sleep 30`, `sleep 30 && make`
 /// and `sleep 60 | cat`. Redirections of the sleep do not count as more.
+/// Under PowerShell `Start-Sleep` is a sleep too, with a bare number,
+/// `-Seconds` or `-Milliseconds`, in their short forms as well.
 ///
 /// A sleep that is not the first part, one in parentheses, one with a unit
 /// or a variable, and one named by its path are not read.
@@ -37,7 +39,7 @@ pub fn long_leading_sleep(command: &str, shell: ShellKind) -> Option<f64> {
     }
     let first = parts(command, shell).into_iter().next()?;
     let words = without_redirections(&first)?;
-    let seconds = sleep_seconds(&words)?;
+    let seconds = sleep_seconds(&words, shell)?;
     (seconds >= LONG_SLEEP_SECONDS).then_some(seconds)
 }
 
@@ -75,10 +77,42 @@ fn without_redirections(part: &[Word]) -> Option<Vec<&str>> {
 
 /// The seconds a part with these words sleeps, when it is nothing but a
 /// sleep with a plain number.
-fn sleep_seconds(words: &[&str]) -> Option<f64> {
-    match words {
-        ["sleep", seconds] => plain_number(seconds),
+fn sleep_seconds(words: &[&str], shell: ShellKind) -> Option<f64> {
+    let (program, arguments) = words.split_first()?;
+    if !matches!(shell, ShellKind::Pwsh | ShellKind::PowerShell) {
+        return match arguments {
+            [seconds] if *program == "sleep" => plain_number(seconds),
+            _ => None,
+        };
+    }
+    // PowerShell reads names in any case, and `sleep` is its short name
+    // for `Start-Sleep` where it is not the system's program.
+    if !program.eq_ignore_ascii_case("sleep") && !program.eq_ignore_ascii_case("start-sleep") {
+        return None;
+    }
+    match arguments {
+        [seconds] => match seconds.split_once(':') {
+            Some((flag, value)) => Some(plain_number(value)? / sleep_unit(flag)?),
+            None => plain_number(seconds),
+        },
+        [flag, value] => Some(plain_number(value)? / sleep_unit(flag)?),
         _ => None,
+    }
+}
+
+/// How many of a `Start-Sleep` parameter's units make a second: 1 for
+/// `-Seconds` and 1,000 for `-Milliseconds`, each also in any shorter form
+/// PowerShell takes, such as `-s`, `-m` and `-ms`.
+fn sleep_unit(flag: &str) -> Option<f64> {
+    let name = flag.strip_prefix('-')?.to_ascii_lowercase();
+    if name.is_empty() {
+        None
+    } else if "seconds".starts_with(&name) {
+        Some(1.0)
+    } else if "milliseconds".starts_with(&name) || name == "ms" {
+        Some(1000.0)
+    } else {
+        None
     }
 }
 
@@ -314,6 +348,7 @@ mod tests {
             "sleep $DELAY",
             "sleep",
             "sleeper 30",
+            "Start-Sleep 30",
             "date; sleep 30",
             "echo start && sleep 30",
             "# sleep 30",
@@ -324,6 +359,61 @@ mod tests {
                 None,
                 "{command}"
             );
+        }
+    }
+
+    #[test]
+    fn start_sleep_is_a_sleep_under_powershell() {
+        for shell in [ShellKind::Pwsh, ShellKind::PowerShell] {
+            for (command, seconds) in [
+                ("Start-Sleep 30", 30.0),
+                ("start-sleep 25", 25.0),
+                ("Start-Sleep -Seconds 30", 30.0),
+                ("Start-Sleep -seconds:45", 45.0),
+                ("Start-Sleep -s 30", 30.0),
+                ("Start-Sleep -Sec 25.5", 25.5),
+                ("Start-Sleep -Milliseconds 25000", 25.0),
+                ("Start-Sleep -ms 60000", 60.0),
+                ("Start-Sleep -m 30000", 30.0),
+                ("Start-Sleep -Milli:30000", 30.0),
+                ("sleep 30", 30.0),
+                ("sleep -Seconds 30", 30.0),
+                ("Start-Sleep 30; Get-Date", 30.0),
+                ("Start-Sleep -Seconds 30 | Out-Null", 30.0),
+                ("Start-Sleep 30 > $null", 30.0),
+                ("Start-Sleep 30 # wait", 30.0),
+            ] {
+                assert_eq!(
+                    long_leading_sleep(command, shell),
+                    Some(seconds),
+                    "{command}"
+                );
+            }
+            for command in [
+                "Start-Sleep 24",
+                "Start-Sleep -Seconds 5",
+                "Start-Sleep -Milliseconds 24999",
+                "Start-Sleep -ms 500",
+                "Start-Sleep",
+                "Start-Sleep -Seconds",
+                "Start-Sleep -Seconds $delay",
+                "Start-Sleep -Duration 30",
+                "Start-Sleep -Seconds 30 -Verbose",
+                "Start-Sleep '30'",
+                "Start-Sleep 3`0",
+                "Get-Date; Start-Sleep 30",
+                "(Start-Sleep 30)",
+                "Start-Sleeper 30",
+            ] {
+                assert_eq!(long_leading_sleep(command, shell), None, "{command}");
+            }
+        }
+        // Outside PowerShell only `sleep` is one, in lower case.
+        for shell in [ShellKind::Posix, ShellKind::Fish, ShellKind::Cmd] {
+            assert_eq!(long_leading_sleep("sleep 30", shell), Some(30.0));
+            for command in ["Start-Sleep 30", "sleep -s 30", "SLEEP 30"] {
+                assert_eq!(long_leading_sleep(command, shell), None, "{command}");
+            }
         }
     }
 

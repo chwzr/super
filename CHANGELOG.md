@@ -337,7 +337,8 @@
   while it stays inside the session folder, also past a command's own `EXIT`
   trap, and a command that removes its own folder gets no error about it
   that it did not print. A command that starts with a sleep of 25 seconds
-  or more is refused in the foreground. Up to 30,000 characters of output
+  or more is refused in the foreground, under PowerShell also one that
+  starts with such a `Start-Sleep`. Up to 30,000 characters of output
   come back; longer output is saved to a file, and the agent gets its path
   and the first 2,000 bytes. An exit code other than 0 comes back as
   `Exit code N` with the output, except 1 from `grep`, `rg`, `egrep`,

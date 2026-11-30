@@ -458,6 +458,30 @@ async fn a_command_that_starts_with_a_long_sleep_is_refused_in_the_foreground() 
     assert_eq!(result.output_text(), "done");
 }
 
+/// The shell the tool runs decides what counts as a sleep: `Start-Sleep`
+/// does under PowerShell only. The refusal comes before any shell starts.
+#[tokio::test]
+async fn start_sleep_is_refused_like_a_sleep_under_powershell() {
+    for shell in ["pwsh", "powershell.exe"] {
+        let mut tool = tool();
+        tool.shell_path = Some(shell.into());
+        for (command, seconds) in [
+            ("Start-Sleep -Seconds 30", "30"),
+            ("Start-Sleep -Milliseconds 45000; Get-Date", "45"),
+        ] {
+            let error = run(&tool, json!({"command": command})).await.unwrap_err();
+            assert!(
+                format!("{error:#}").contains(&format!("starts with a sleep of {seconds};")),
+                "{shell} {command}: {error:#}"
+            );
+        }
+    }
+    let result = run(&tool(), json!({"command": "echo Start-Sleep 30"}))
+        .await
+        .unwrap();
+    assert_eq!(result.output_text(), "Start-Sleep 30");
+}
+
 #[tokio::test]
 async fn an_exit_code_other_than_zero_is_an_error_with_the_output() {
     let result = run(&tool(), json!({"command": "echo boom; exit 3"}))
