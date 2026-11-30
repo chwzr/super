@@ -4,18 +4,21 @@
 //! `EnterWorktree` with a `name`, or with neither `name` nor `path`, makes a
 //! worktree under `.super/worktrees/` on a new branch
 //! ([`crate::worktree::create`]), starting where the `worktree.baseRef`
-//! setting says ([`crate::worktree::start_point`]); with a `path` it enters
-//! a worktree of the same repository that exists. Either way the session
-//! works there from then on: Bash, the file tools and the working-directory
-//! line of the system prompt use the worktree.
+//! setting says ([`crate::worktree::start_point`]). With a `path` it enters
+//! a worktree that exists: from the session's own folder one of the same
+//! repository, and from a worktree another one under `.super/worktrees/` of
+//! the same repository, leaving the earlier one as it is. Either way the
+//! session works there from then on: Bash, the file tools and the
+//! working-directory line of the system prompt use the worktree.
 //!
 //! `ExitWorktree` takes the session back to the folder it worked in before
-//! `EnterWorktree`. `keep` leaves the worktree as it is. `remove` deletes a
-//! worktree `EnterWorktree` made in this session, with its branch unless git
-//! refuses to delete that; it is refused while the worktree has changes and
-//! `discard_changes` is not set, while a background task started in it
-//! still runs, and for a worktree the session entered by its path, which it
-//! did not make. [`exit_worktree`] is the same step for a session that ends.
+//! its first `EnterWorktree`. `keep` leaves the worktree as it is. `remove`
+//! deletes a worktree `EnterWorktree` made in this session, with its branch
+//! unless git refuses to delete that; it is refused while the worktree has
+//! changes and `discard_changes` is not set, while a background task
+//! started in it still runs, and for a worktree the session entered by its
+//! path, which it did not make. [`exit_worktree`] is the same step for a
+//! session that ends.
 
 use crate::session_runner::AgentSession;
 use crate::worktree::{self, Changes, EnteredWorktree};
@@ -267,22 +270,28 @@ impl AgentTool for EnterWorktreeTool {
             .session
             .upgrade()
             .context("The session has ended, so it cannot enter a worktree.")?;
-        if let Some(entered) = session.worktree() {
-            anyhow::bail!(
-                "This session works in the worktree {} already; leave it with ExitWorktree before you enter another.",
-                entered.worktree.path.display()
-            );
-        }
+        let current = session.worktree();
         let folder = session.working_folder();
-        let (worktree, created, start) = match path {
-            Some(path) => {
-                let worktree = tokio::task::spawn_blocking(move || existing(&folder, &path))
+        let (worktree, created, start) = match (path, current.clone()) {
+            (Some(path), current) => {
+                let found = tokio::task::spawn_blocking(move || match current {
+                    Some(current) => another(&current, &path),
+                    None => existing(&folder, &path),
+                });
+                let worktree = found
                     .await
                     .context("The worktree could not be checked.")?
                     .map_err(|error| anyhow::anyhow!(error))?;
                 (worktree, false, None)
             }
-            None => {
+            (None, Some(current)) => {
+                anyhow::bail!(
+                    "This session works in the worktree {} already; leave it with ExitWorktree before you make a new one, or give path to switch into a worktree under {}/ of the same repository.",
+                    current.worktree.path.display(),
+                    worktree::WORKTREES_DIR
+                );
+            }
+            (None, None) => {
                 // Worktrees go to the main working tree, as an agent's do,
                 // also from a linked worktree; `HEAD` is the commit the
                 // session's folder is at.
@@ -315,7 +324,12 @@ impl AgentTool for EnterWorktreeTool {
         let entered = EnteredWorktree {
             worktree,
             created,
-            original: session.working_folder(),
+            // Where ExitWorktree goes back to: the folder the session
+            // worked in before its first worktree.
+            original: match &current {
+                Some(current) => current.original.clone(),
+                None => session.working_folder(),
+            },
             entered_at: super_ai::now_ms(),
         };
         session.enter_worktree(entered.clone());
@@ -333,6 +347,12 @@ impl AgentTool for EnterWorktreeTool {
                     .unwrap_or("HEAD")
             ));
         }
+        if let Some(earlier) = &current {
+            message.push_str(&format!(
+                " The worktree {} stays as it is.",
+                earlier.worktree.path.display()
+            ));
+        }
         Ok(ToolResult {
             content: vec![super_ai::ContentBlock::text(message)],
             details: json!({"worktree": entered, "start": start}),
@@ -344,20 +364,8 @@ impl AgentTool for EnterWorktreeTool {
 /// The worktree at `path` (absolute, or relative to `folder`) when it is one
 /// of the repository `folder` is in, other than the one `folder` is in.
 fn existing(folder: &Path, path: &str) -> Result<worktree::Worktree, String> {
-    let given = Path::new(path);
-    let target = if given.is_absolute() {
-        given.to_path_buf()
-    } else {
-        folder.join(given)
-    };
-    let target = target.canonicalize().map_err(|_| {
-        format!(
-            "{} does not exist; give the folder of a worktree of this repository.",
-            target.display()
-        )
-    })?;
+    let target = resolved(folder, path)?;
     let top = worktree::top(folder).map_err(|error| format!("{error}."))?;
-    let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
     if canonical(&top) == target {
         return Err(format!(
             "{} is the working tree this session works in already.",
@@ -373,6 +381,70 @@ fn existing(folder: &Path, path: &str) -> Result<worktree::Worktree, String> {
         ));
     }
     worktree::describe(&target, &top).map_err(|error| format!("{error}."))
+}
+
+/// The worktree at `path` for a session that works in the worktree
+/// `current` already: another working tree that `git worktree list` shows
+/// for the same repository and that lies under the `.super/worktrees/`
+/// folder of one of that repository's working trees, where `EnterWorktree`
+/// and agents make theirs.
+fn another(current: &EnteredWorktree, path: &str) -> Result<worktree::Worktree, String> {
+    let here = &current.worktree.path;
+    let target = resolved(here, path)?;
+    if canonical(here) == target {
+        return Err(format!(
+            "{} is the worktree this session works in already.",
+            target.display()
+        ));
+    }
+    let trees: Vec<PathBuf> = worktree::list(here)
+        .map_err(|error| format!("{error}."))?
+        .iter()
+        .map(|tree| canonical(tree))
+        .collect();
+    let under = trees
+        .iter()
+        .any(|tree| target.starts_with(worktrees_folder(tree)));
+    if !under || !trees.contains(&target) {
+        return Err(format!(
+            "{} is not a worktree under {}/ of the repository that the session's worktree {} belongs to. From a worktree the session can only switch into such a worktree; ExitWorktree with action keep takes it back to {} first.",
+            target.display(),
+            worktree::WORKTREES_DIR,
+            here.display(),
+            current.original.display()
+        ));
+    }
+    worktree::describe(&target, &current.worktree.project).map_err(|error| format!("{error}."))
+}
+
+/// `path` (absolute, or relative to `folder`) as a folder that exists, in
+/// its canonical form.
+fn resolved(folder: &Path, path: &str) -> Result<PathBuf, String> {
+    let given = Path::new(path);
+    let target = if given.is_absolute() {
+        given.to_path_buf()
+    } else {
+        folder.join(given)
+    };
+    target.canonicalize().map_err(|_| {
+        format!(
+            "{} does not exist; give the folder of a worktree that git worktree list shows.",
+            target.display()
+        )
+    })
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// The folder of worktrees in the working tree `tree`, built part by part so
+/// that it also fits a canonical Windows path, in which `/` separates
+/// nothing.
+fn worktrees_folder(tree: &Path) -> PathBuf {
+    worktree::WORKTREES_DIR
+        .split('/')
+        .fold(tree.to_path_buf(), |folder, part| folder.join(part))
 }
 
 /// A name for a worktree the model did not name: eight random letters and

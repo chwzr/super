@@ -254,6 +254,54 @@ mod worktrees {
         assert_eq!(written[1]["missing"], json!(worktree));
     }
 
+    /// A session that switched from one worktree into another is, loaded
+    /// again, in the one it switched into, entered by its path, and `keep`
+    /// takes it back to the folder it started in.
+    #[tokio::test]
+    async fn a_session_that_switched_worktrees_is_in_the_last_one_when_it_is_loaded() {
+        let project = project();
+        let events = Events::default();
+        let session = new_session(&project, &events);
+        let second = crate::worktree::create(&project.root, "second", None)
+            .unwrap()
+            .path;
+        let first = enter(&session, "first").await;
+        events.take();
+        call(
+            &EnterWorktreeTool::new(Arc::downgrade(&session)),
+            json!({"path": second}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            moves(&events.take()),
+            [(second.clone(), Some(second.clone()), None)],
+            "clients hear of the switch"
+        );
+        let file = file_of(&session);
+        drop(session);
+
+        let again = loaded(&file, &project.root, &events, None);
+        let entered = again.worktree().expect("in a worktree again");
+        assert_eq!(entered.worktree.path, second);
+        assert!(!entered.created);
+        assert_eq!(entered.original, project.root);
+        assert_eq!(again.working_folder(), second);
+        assert!(first.exists(), "the earlier worktree stays");
+        events.take();
+        call(
+            &ExitWorktreeTool::new(Arc::downgrade(&again)),
+            json!({"action": "keep"}),
+        )
+        .await
+        .unwrap();
+        assert_eq!(again.working_folder(), project.root);
+        assert_eq!(moves(&events.take()), [(project.root.clone(), None, None)]);
+        drop(again);
+        let third = loaded(&file, &project.root, &events, None);
+        assert_eq!(third.worktree(), None, "it left the worktree");
+    }
+
     #[tokio::test]
     async fn leaving_a_worktree_is_kept_and_another_conversation_leaves_it_for_the_first() {
         let project = project();

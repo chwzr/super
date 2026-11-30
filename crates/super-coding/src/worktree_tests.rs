@@ -453,6 +453,222 @@ async fn after_keep_bash_and_the_prompt_are_back_in_the_session_folder() {
     assert_eq!(session.working_folder(), *root);
 }
 
+/// While the session is in a worktree, `path` switches it into another
+/// worktree under `.super/worktrees/` of the same repository. The earlier
+/// one stays on disk, untouched, and only the new one is the session's
+/// worktree from then on: `keep` goes back to the folder the session
+/// started in, and `remove` is refused, since the session entered it by its
+/// path.
+#[tokio::test]
+async fn in_a_worktree_path_switches_into_another_one_and_the_earlier_one_stays() {
+    let repository = repository(false);
+    let root = &repository.root;
+    let session = session_in(root, settings(WorktreeBaseRef::Head), None);
+    let first = root.join(".super/worktrees/first");
+    let second = root.join(".super/worktrees/second");
+
+    enter(&session, json!({"name": "second"})).await.unwrap();
+    exit(&session, json!({"action": "keep"})).await.unwrap();
+    enter(&session, json!({"name": "first"})).await.unwrap();
+    std::fs::write(first.join("work.txt"), "work\n").unwrap();
+
+    // Relative to the worktree the session is in.
+    let switched = enter(&session, json!({"path": "../second"})).await.unwrap();
+    assert_eq!(
+        result_text(&switched),
+        format!(
+            "The session works in the worktree {} on the branch worktree-second now. The worktree {} stays as it is.",
+            second.display(),
+            first.display()
+        )
+    );
+    assert_eq!(session.working_folder(), second);
+    let state = session.worktree().unwrap();
+    assert_eq!(state.worktree.path, second);
+    assert_eq!(state.worktree.branch, "worktree-second");
+    assert!(!state.created, "entered by its path");
+    assert_eq!(state.original, *root, "the folder the session started in");
+    assert_eq!(switched.details["worktree"]["created"], false);
+    assert_eq!(
+        switched.details["worktree"]["original"],
+        json!(root.display().to_string())
+    );
+    // The earlier worktree is as it was, with its branch and its file.
+    assert!(first.join("work.txt").exists());
+    assert!(branches(root).contains("worktree-first"));
+    assert_eq!(
+        run(&first, &["status", "--porcelain"]),
+        "?? work.txt",
+        "untouched"
+    );
+
+    // And back again, by an absolute path.
+    enter(&session, json!({"path": first})).await.unwrap();
+    assert_eq!(session.working_folder(), first);
+    let state = session.worktree().unwrap();
+    assert!(
+        !state.created,
+        "the session made it, but it came back by its path"
+    );
+    assert_eq!(state.original, *root);
+
+    // Only the worktree the session is in now is its worktree: remove is
+    // refused for it, and keep takes the session to where it started.
+    let refused = exit(
+        &session,
+        json!({"action": "remove", "discard_changes": true}),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        refused.contains("by its path and did not make it"),
+        "{refused}"
+    );
+    let kept = exit(&session, json!({"action": "keep"})).await.unwrap();
+    assert_eq!(
+        result_text(&kept),
+        format!(
+            "The session works in {} again. The worktree {} stays as it is.",
+            root.display(),
+            first.display()
+        )
+    );
+    assert_eq!(session.working_folder(), *root);
+    assert!(first.join("work.txt").exists());
+    assert!(second.join("README").exists());
+}
+
+/// From a worktree the session switches only into a worktree under
+/// `.super/worktrees/` of the same repository.
+#[tokio::test]
+async fn in_a_worktree_path_refuses_what_is_not_under_the_folder_of_worktrees() {
+    let repository = repository(false);
+    let root = &repository.root;
+    // A worktree of the user's beside the project, and a second repository
+    // with a worktree in its own folder of worktrees.
+    let beside = root.parent().unwrap().join("beside");
+    run(
+        root,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            "-b",
+            "beside-branch",
+            &beside.display().to_string(),
+        ],
+    );
+    let beside = beside.canonicalize().unwrap();
+    let foreign = root.parent().unwrap().join("foreign");
+    std::fs::create_dir(&foreign).unwrap();
+    let foreign = foreign.canonicalize().unwrap();
+    init_repository(&foreign);
+    let foreign_worktree = crate::worktree::create(&foreign, "theirs", None)
+        .unwrap()
+        .path;
+
+    let session = session_in(root, settings(WorktreeBaseRef::Head), None);
+    enter(&session, json!({"name": "other"})).await.unwrap();
+    exit(&session, json!({"action": "keep"})).await.unwrap();
+    enter(&session, json!({"name": "mine"})).await.unwrap();
+    let mine = root.join(".super/worktrees/mine");
+    std::fs::create_dir(root.join(".super/worktrees/plain")).unwrap();
+
+    let refusal = |target: &Path| {
+        format!(
+            "{} is not a worktree under .super/worktrees/ of the repository that the session's worktree {} belongs to. From a worktree the session can only switch into such a worktree; ExitWorktree with action keep takes it back to {} first.",
+            target.display(),
+            mine.display(),
+            root.display()
+        )
+    };
+    for target in [
+        // A worktree of the same repository that is somewhere else.
+        beside.clone(),
+        // The project's own working tree.
+        root.clone(),
+        // A folder under the folder of worktrees that is no worktree.
+        root.join(".super/worktrees/plain"),
+        // A worktree under the folder of worktrees of another repository.
+        foreign_worktree.clone(),
+    ] {
+        let refused = enter(&session, json!({"path": target})).await.unwrap_err();
+        assert_eq!(refused, refusal(&target));
+        assert_eq!(session.working_folder(), mine);
+    }
+    let itself = enter(&session, json!({"path": "."})).await.unwrap_err();
+    assert_eq!(
+        itself,
+        format!(
+            "{} is the worktree this session works in already.",
+            mine.display()
+        )
+    );
+    let missing = enter(&session, json!({"path": "../nowhere"}))
+        .await
+        .unwrap_err();
+    assert!(
+        missing.ends_with(
+            "does not exist; give the folder of a worktree that git worktree list shows."
+        ),
+        "{missing}"
+    );
+    let both = enter(&session, json!({"name": "a", "path": "../other"}))
+        .await
+        .unwrap_err();
+    assert!(both.starts_with("Give name or path, not both"), "{both}");
+    assert_eq!(session.worktree().unwrap().worktree.path, mine);
+    assert!(session.worktree().unwrap().created);
+
+    // From a worktree the session entered by its path, outside the folder
+    // of worktrees, it switches into one under it as well.
+    exit(&session, json!({"action": "keep"})).await.unwrap();
+    enter(&session, json!({"path": beside})).await.unwrap();
+    enter(&session, json!({"path": mine})).await.unwrap();
+    assert_eq!(session.working_folder(), mine);
+    assert_eq!(session.worktree().unwrap().original, *root);
+}
+
+/// The switch moves Bash and the prompt like the first entry does.
+#[tokio::test]
+async fn after_a_switch_bash_and_the_prompt_work_in_the_new_worktree() {
+    let repository = repository(false);
+    let root = &repository.root;
+    let first = root.join(".super/worktrees/first");
+    let second = crate::worktree::create(root, "second", None).unwrap().path;
+    let (stream, seen) = lanes(vec![(
+        "go",
+        vec![
+            Some(tool_call("c1", "EnterWorktree", json!({"name": "first"}))),
+            Some(tool_call(
+                "c2",
+                "EnterWorktree",
+                json!({"path": "../second"}),
+            )),
+            Some(tool_call("c3", "Bash", json!({"command": "pwd -P"}))),
+            Some(text("done")),
+        ],
+    )]);
+    let session = session_in(root, settings(WorktreeBaseRef::Head), Some(stream));
+    session.prompt(vec![AgentMessage::user("go")]).await;
+    let requests = seen.of("go");
+    assert_eq!(requests.len(), 4);
+    let system = |index: usize| {
+        requests[index]
+            .context
+            .system_prompt
+            .clone()
+            .unwrap_or_default()
+    };
+    assert!(system(1).ends_with(&format!("Current working directory: {}", first.display())));
+    assert!(system(2).ends_with(&format!("Current working directory: {}", second.display())));
+    assert_eq!(
+        texts(&last_tool_result(&requests[3].context)),
+        [second.display().to_string()]
+    );
+    assert!(first.exists());
+}
+
 #[tokio::test]
 async fn exit_keeps_or_removes_the_worktree_and_the_session_goes_back() {
     let repository = repository(false);
@@ -636,7 +852,7 @@ async fn enter_and_exit_refuse_what_does_not_fit() {
     assert_eq!(
         missing,
         format!(
-            "{}/nowhere does not exist; give the folder of a worktree of this repository.",
+            "{}/nowhere does not exist; give the folder of a worktree that git worktree list shows.",
             root.display()
         )
     );
@@ -666,16 +882,22 @@ async fn enter_and_exit_refuse_what_does_not_fit() {
     assert_eq!(session.worktree(), None);
     assert!(!root.join(".super/worktrees").exists());
 
+    // In a worktree no new one is made, with a name or without.
     enter(&session, json!({"name": "first"})).await.unwrap();
-    let again = enter(&session, json!({"name": "second"}))
-        .await
-        .unwrap_err();
+    for args in [json!({"name": "second"}), json!({})] {
+        let again = enter(&session, args).await.unwrap_err();
+        assert_eq!(
+            again,
+            format!(
+                "This session works in the worktree {} already; leave it with ExitWorktree before you make a new one, or give path to switch into a worktree under .super/worktrees/ of the same repository.",
+                root.join(".super/worktrees/first").display()
+            )
+        );
+    }
+    assert!(!root.join(".super/worktrees/second").exists());
     assert_eq!(
-        again,
-        format!(
-            "This session works in the worktree {} already; leave it with ExitWorktree before you enter another.",
-            root.join(".super/worktrees/first").display()
-        )
+        session.working_folder(),
+        root.join(".super/worktrees/first")
     );
     let unknown = exit(&session, json!({"action": "drop"})).await.unwrap_err();
     assert_eq!(unknown, "action must be keep or remove.");
