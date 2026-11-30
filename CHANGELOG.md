@@ -366,6 +366,33 @@
   notice's fixed text is a placeholder until it is written. Rust SDK:
   `super_workflow::AgentRunner::journal_changed`, `JournalChange`,
   `Journal::invalidate_from` and `AgentSession::set_closing`.
+- A read-only check for shell commands. Before a command runs, SUPER reads
+  the whole line with a shell grammar, follows every single command in it
+  and says whether it only reads; what it cannot follow counts as not
+  read-only. It is for the POSIX shells and fish; under PowerShell, cmd and
+  a shell SUPER does not know no command counts as read-only. The README
+  lists what counts under "Commands that only read".
+- `Bash` calls of one answer run at the same time when the command of each
+  only reads, and their results come back in the order of the calls. A
+  command that may do more than read runs alone, as before, and so do a
+  command with `cd`, `pushd`, `popd` or `chdir` and a call with
+  `run_in_background`.
+- An `Explore` or `Plan` agent runs only shell commands that read: a command
+  that is not read-only is refused before it runs, in `Bash` and as the
+  `command` of `Monitor`, and the refusal names the part that did not pass.
+  Only the two built-in types are checked, not a type from a definition
+  file, and nothing is checked under PowerShell and cmd. The refusal's
+  wording is four placeholders until it is written.
+- Rust SDK: `AgentTool::execution_mode_for` gives the run mode of one call
+  from its arguments, and the loop asks it for every call; it answers
+  `execution_mode` unless a tool overrides it. `ToolSession::read_only_commands`
+  marks a session that runs only commands that read.
+  `super_agent::tools::read_only` is the check (`check`, `reads_in_place`),
+  and `super_agent::tools::command_check` what `Bash` and `Monitor` do with
+  it (`runs_together`, `refusal`). `AgentType::runs_read_only_commands` says
+  whether a type is held to it. The check parses with the `tree-sitter` and
+  `tree-sitter-bash` crates, which compile C code; only the native tools
+  bring them, not the portable build or the browser module.
 
 ### Changed
 
@@ -507,7 +534,8 @@
 ### Fixed
 
 - The tool calls of one answer run in their order where it matters: `Edit`,
-  `Write` and `Bash` each run alone, after the calls before them and before
+  `Write` and a `Bash` command that may do more than read or that holds a
+  `cd` each run alone, after the calls before them and before
   the calls after them, so a `Read` and then a `Write` or `Edit` of the same
   file, or a `cd` and then another command, give the same result every time.
   Calls of other tools next to each other still run at the same time. Before,

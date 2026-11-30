@@ -307,6 +307,14 @@ the advanced mode; see [Mode](#mode).
   off unless you set it. While it is off, the agent is not told of the
   type, and a call that asks for it is refused. A fork that exists goes on
   as one when you switch the setting off.
+- An `Explore` or `Plan` agent runs only shell commands that read. SUPER
+  reads each command before it runs, in `Bash` and in `Monitor`, and refuses
+  one that is not read-only, with the part that did not pass; see
+  [Commands that only read](#commands-that-only-read) for what counts. A
+  `cd` is no reason to refuse. Only the two built-in types are checked: a
+  type from a definition file is not, also one that replaces `Explore` or
+  `Plan`. Under PowerShell and cmd nothing is checked, and these agents are
+  held to reading by their instructions alone.
 - More types come from Markdown files in `.super/agents/` of a trusted
   project and in `~/.super/agent/agents/`. The frontmatter gives `name`,
   `description`, `model`, `effort` and `tools`, and the text below it is the
@@ -1338,15 +1346,17 @@ Moving back in the conversation (`/tree`, `fork` over RPC) does the same with
 the branch it moves to, so what was read only on the branch it left counts
 no more.
 
-When one answer makes several calls, `Edit`, `Write` and `Bash` each run
-alone, in their place: the calls before one have ended when it starts, and
-the calls after it start when it has ended. So do `SendMessage`,
-`ListAgents`, `TaskStop` and `Workflow`, so that they find an agent or a task
-a call before them started, and two messages reach an agent in their order,
-and so does `ScheduleWakeup`, so that a stop after a wake-up cancels it and
-the second of two wake-ups replaces the first.
-Calls of other tools next to each other, such as several reads or several
-`Agent` calls, run at the same time.
+When one answer makes several calls, `Edit` and `Write` each run alone, in
+their place: the calls before one have ended when it starts, and the calls
+after it start when it has ended. So does a `Bash` call, unless its command
+only reads (see [Commands that only read](#commands-that-only-read)). So do
+`SendMessage`, `ListAgents`, `TaskStop` and `Workflow`, so that they find an
+agent or a task a call before them started, and two messages reach an agent
+in their order, and so does `ScheduleWakeup`, so that a stop after a wake-up
+cancels it and the second of two wake-ups replaces the first.
+Calls of other tools next to each other, such as several reads, several
+`Agent` calls or several `Bash` calls whose commands only read, run at the
+same time. Their results come back in the order of the calls.
 
 ### Shell tools
 
@@ -1393,8 +1403,11 @@ PowerShell or cmd, and works the same way in both modes.
   A command that sets its own `EXIT` trap keeps its `cd` too, unless it also
   ends with `exit`. A subagent's commands always start in the session folder, and so does a
   new or resumed conversation. PowerShell and cmd start every command in
-  the session folder. Two commands of one answer run one
-  after the other, so a `cd` in the first reaches the second.
+  the session folder. A command with a `cd` runs alone among the calls of
+  one answer, so a `cd` in one command reaches the next.
+- Several `Bash` calls of one answer run at the same time when the command
+  of each only reads; every other command runs alone, in its place. See
+  [Commands that only read](#commands-that-only-read).
 - Up to 30,000 characters of output come back to the agent. Longer output is
   saved to a file, and the agent gets its path and the first 2,000 bytes.
 - An exit code other than 0 is an error that starts with `Exit code N`. For
@@ -1434,6 +1447,62 @@ In the advanced mode two tools come with `Bash`:
   same name. It does not touch `/loop` and `/autoresearch` jobs. For an agent it answers once the agent's run has stopped (it waits
   up to ten seconds), so a `SendMessage` after it in the same answer
   resumes the agent.
+
+#### Commands that only read
+
+Before a command runs, SUPER asks one question about it: does it only read?
+It reads the whole line with a shell grammar, follows every single command
+in it, and says yes only when it is sure. Everything it cannot follow counts
+as not read-only. The answer is used twice:
+
+- **Run together.** `Bash` calls of one answer run at the same time when the
+  command of each is read-only. A command with `cd`, `pushd`, `popd` or
+  `chdir` runs alone all the same, because the next call must see where the
+  shell is, and so does a call with `run_in_background`.
+- **Refuse.** An `Explore` or `Plan` agent gets a command that is not
+  read-only refused before it runs, in `Bash` and as the `command` of
+  `Monitor`. The refusal names the first single command that did not pass,
+  cut to 80 characters, or nothing when the line as a whole could not be
+  followed. Its wording is a placeholder until it is written.
+
+| Counts as read-only | Example |
+| --- | --- |
+| Reading commands joined by `;`, `&&`, `\|\|` or a pipe, or negated with `!` | `test -f a.txt && cat a.txt` |
+| `git` with a reading subcommand, also in another folder | `git log --oneline -5`, `git -C sub status`, `cd sub && git diff` |
+| Input from a file, output to `/dev/null`, a copy of an output | `ls 2>/dev/null`, `ls 2>&1` |
+| A file pattern with a command that cannot write | `cat *.txt`, `wc -l *.txt` |
+| Tests, and `if`, `while` and `until` over commands that pass | `[ -f a.txt ]`, `[[ -f a.txt ]]` |
+| A `for` loop that does not use its variable | `for f in a b; do ls; done` |
+| A here-document with a quoted start word, a here-string, arithmetic on numbers | `wc -l <<< hello`, `echo $((1+2))` |
+| `xargs` in front of a reading command | `ls \| xargs wc -l` |
+| `cd`, also in front of a reading command | `cd sub && ls` |
+
+| Does not count as read-only | Example |
+| --- | --- |
+| Output to a file | `ls >> out.txt` |
+| A program or an option that is not on the lists of reading ones | `cargo build`, `npm ls`, `awk …`, `sort -o`, `sed -i`, `find -delete`, `env` |
+| Every `$name` and `${…}`, also for a name the shell always has | `echo $HOME`, `cat "$PWD/a.txt"` |
+| A loop variable that is used, a variable the line sets and then uses | `for f in *.txt; do cat "$f"; done` |
+| A nested command as a whole argument | `cat $(echo a.txt)` |
+| `case`, `while read`, groups in parentheses or braces, functions, `&` | `(cd sub && ls)`, `ls &` |
+| An assignment alone, `export` and the other declarations | `X=1` |
+| `git` with another option before its subcommand | `git --no-pager log` |
+
+So an agent that is held to reading writes `ls *.rs | xargs wc -l` where it
+would have written a loop over `"$f"`, or uses `Read`.
+
+The check is for the POSIX shells (Bash, zsh, `sh` and their relatives) and
+fish. In fish a line with a nested command, with a backslash before `'` or
+`\` inside single quotes, or with a word that begins with `^` is not
+read-only, because fish reads those in its own way. In a shell that does not
+have `[[` as a keyword (`sh`, dash, ash, yash, fish) a line with a `[[` test
+is not read-only, because that shell runs what stands inside. Under
+PowerShell, cmd and a shell SUPER does not know no command counts as
+read-only: no `Bash` call runs together with others there, and nothing is
+refused. A line of more than 10,000 characters is not read-only. A
+`shellCommandPrefix` is not part of what is read. The check reads only the
+command's text; it does not look at files, and it does not know what an
+alias or a function of your profile makes of a name.
 
 ### Wake-ups and worktrees
 

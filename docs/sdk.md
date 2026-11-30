@@ -573,7 +573,13 @@ resource loading is off by default in SDK sessions. Explicitly enable
 
 Rust callers can implement `super_agent::AgentTool` and pass `custom_tools`.
 A tool that returns `true` from `AgentTool::advanced_only` is left out of a
-session in the basic mode; the others are there in both modes.
+session in the basic mode; the others are there in both modes. A tool whose
+calls must not run at the same time as the other calls of one answer returns
+`ExecutionMode::Sequential` from `AgentTool::execution_mode`. The loop asks
+for the mode of each call with the call's arguments, through
+`AgentTool::execution_mode_for`, which answers `execution_mode` unless the
+tool overrides it: `Bash` answers `Parallel` for a command that only reads
+([README](../README.md#commands-that-only-read)).
 
 `Read`, `Edit` and `Write` take an absolute `file_path`. `Edit` takes
 `old_string`, `new_string` and `replace_all`; the `edits` array and the
@@ -596,7 +602,14 @@ it is. A tool built outside a session gets a `ToolSession` of its own. A
 `ToolSession` also carries the folder a `cd` left the main session's shell
 in (`shell`, `None` in a subagent, whose commands start in the session folder)
 and the session's background tasks (`tasks`); outside a session both are
-`None`, so `Bash` keeps no `cd` and refuses `run_in_background` there.
+`None`, so `Bash` keeps no `cd` and refuses `run_in_background` there. Its
+`read_only_commands` is `true` in the session of an agent of the built-in
+type `Explore` or `Plan` (`AgentType::runs_read_only_commands`): `Bash` and
+`Monitor` refuse such a session a command that is not read-only.
+`super_agent::tools::read_only::check` is the check itself, a function
+without side effects that takes the command, the shell, the names of the
+environment and the home folder, and `super_agent::tools::command_check`
+asks it for the shell and the environment of this process.
 
 `Bash` takes `command`, `timeout` in milliseconds (120,000 by default, 600,000
 at most; in the background 600,000 and 7,200,000), `description`,
