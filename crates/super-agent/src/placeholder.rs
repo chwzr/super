@@ -1003,7 +1003,6 @@ The Edit tool's description says you must Read a file before editing it. That no
 
 ONLY call this tool when the user has explicitly opted into multi-agent orchestration. Workflows can spawn dozens of agents and consume a large amount of tokens; the user must request that scale, not have it inferred. Explicit opt-in means one of:
 - The user included the keyword "ultracode" in their prompt (you'll see a message from the system confirming it).
-- Ultracode is on for the session (a message from the system confirms it) — see **Ultracode** in the workflow authoring reference.
 - The user directly asked you to run a workflow or use multi-agent orchestration in their own words ("use a workflow", "run a workflow", "fan out agents", "orchestrate this with subagents"). The ask must be in the user's words — a task that would merely benefit from a workflow does not count.
 - The user invoked a skill or slash command whose instructions tell you to call Workflow.
 - The user asked you to run a specific named or saved workflow.
@@ -1032,7 +1031,7 @@ The canonical multi-stage pattern — pipeline by default, each dimension verifi
   return { confirmed }
   // Dimension 'bugs' findings verify while dimension 'perf' is still reviewing. No wasted wall-clock.
 
-Before writing a script, load the `workflow-authoring` skill — the workflow authoring reference: script API and gotchas, resume, the **Ultracode** section, quality patterns, worked examples.
+Before writing a script, load the `workflow-authoring` skill — the workflow authoring reference: script API and gotchas, resume, quality patterns, worked examples.
 
 This session has the default workflow size guideline: medium — keep workflows under 10 agents. This is a guideline, not a hard limit — follow it unless the user's prompt calls for a different scale. The user can raise or remove it with "Dynamic workflow size" in /config."#,
     ),
