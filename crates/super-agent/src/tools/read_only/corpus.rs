@@ -5,8 +5,14 @@ use std::path::Path;
 
 use serde::Deserialize;
 
-use super::{SESSION_NAMES, check};
+use super::{SESSION_NAMES, Shell, check};
 use crate::tools::shell::ShellKind;
+
+/// The corpus was recorded with zsh.
+const SHELL: Shell = Shell {
+    kind: ShellKind::Posix,
+    double_brackets: true,
+};
 
 #[derive(Deserialize)]
 struct Line {
@@ -50,7 +56,7 @@ fn the_corpus_gets_the_recorded_answers() {
     let home = Path::new("/Users/tester");
     let mut differing = Vec::new();
     for (number, line) in lines.iter().enumerate() {
-        let answer = check(&line.command, ShellKind::Posix, &names, home).is_read_only();
+        let answer = check(&line.command, SHELL, &names, home).is_read_only();
         if answer != line.read_only {
             differing.push(format!(
                 "line {}: recorded {}, answered {answer}: {:?} ({})",
@@ -80,7 +86,7 @@ fn no_piece_of_a_recorded_command_stops_the_check() {
     let mut pieces = 0_usize;
     for line in lines().iter().step_by(4) {
         for (end, _) in line.command.char_indices().skip(1) {
-            check(&line.command[..end], ShellKind::Posix, &names, home);
+            check(&line.command[..end], SHELL, &names, home);
             pieces += 1;
         }
     }

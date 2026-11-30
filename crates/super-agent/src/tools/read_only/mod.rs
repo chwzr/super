@@ -13,7 +13,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use crate::tools::shell::ShellKind;
+use crate::tools::shell::{self, ShellKind};
 
 /// A pattern that is compiled once, where it is first used.
 macro_rules! regex {
@@ -73,6 +73,30 @@ pub const SESSION_NAMES: [&str; 11] = [
     "GIT_CONFIG_PARAMETERS",
 ];
 
+/// The shell that would run a line, as far as the check has to know it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shell {
+    /// The family of the shell. The check is for the POSIX shells and fish;
+    /// no line counts as read-only for another family.
+    pub kind: ShellKind,
+    /// `[[` is a keyword of the shell, as in bash, zsh and ksh. A shell
+    /// without it takes `[[` as the name of a command and runs what stands
+    /// between the brackets, so a line with such a test is not read-only
+    /// there.
+    pub double_brackets: bool,
+}
+
+impl Shell {
+    /// The shell at `program`, judged by its file name. A shell that is not
+    /// known counts as one without `[[`.
+    pub fn of(program: &Path) -> Self {
+        Self {
+            kind: shell::kind(program),
+            double_brackets: shell::has_double_brackets(program),
+        }
+    }
+}
+
 /// The answer of the check.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadOnly {
@@ -111,19 +135,14 @@ pub(crate) fn length(text: &str) -> usize {
 
 /// Whether `command` only reads.
 ///
-/// `shell` is the family of the shell that would run the line: the check is
-/// for the POSIX shells and fish, and no line counts as read-only for
-/// another shell. `environment` holds the names of the variables the shell's
-/// environment already has; an assignment to one of them, or to one of
+/// `shell` is the shell that would run the line: the check is for the POSIX
+/// shells and fish, and no line counts as read-only for another shell.
+/// `environment` holds the names of the variables the shell's environment
+/// already has; an assignment to one of them, or to one of
 /// [`SESSION_NAMES`], is not read-only. `home` is the user's home folder,
 /// which the walk puts in for a `$HOME` the scan of the line cannot see.
-pub fn check(
-    command: &str,
-    shell: ShellKind,
-    environment: &HashSet<String>,
-    home: &Path,
-) -> ReadOnly {
-    if !matches!(shell, ShellKind::Posix | ShellKind::Fish) {
+pub fn check(command: &str, shell: Shell, environment: &HashSet<String>, home: &Path) -> ReadOnly {
+    if !matches!(shell.kind, ShellKind::Posix | ShellKind::Fish) {
         return ReadOnly::no(None, 0);
     }
     if length(command) > MAX_LENGTH {
@@ -135,10 +154,18 @@ pub fn check(
         return ReadOnly::no(None, 0);
     };
     let root = parsed.root_node();
+    if shell.kind == ShellKind::Fish && fish_reads_a_quote_differently(root, command) {
+        return ReadOnly::no(None, 0);
+    }
     let Ok(analysis) = walk::walk(root, command, &home.to_string_lossy()) else {
         return ReadOnly::no(None, 0);
     };
     let collected = analysis.commands.len();
+    if !shell.double_brackets
+        && let Some(test) = double_bracket_test(root)
+    {
+        return ReadOnly::no(Some(tree::text(test, command).to_string()), collected);
+    }
     if holds_group(root) || holds_background(root) {
         return ReadOnly::no(None, collected);
     }
@@ -157,6 +184,29 @@ pub fn check(
         Some(failed) => ReadOnly::no(Some(failed.text.clone()), collected),
         None => ReadOnly::Yes,
     }
+}
+
+/// The first test in double brackets of the line, wherever it stands.
+fn double_bracket_test(node: tree_sitter::Node<'_>) -> Option<tree_sitter::Node<'_>> {
+    let parts = tree::children(node);
+    if node.kind() == "test_command" && parts.first().is_some_and(|open| open.kind() == "[[") {
+        return Some(node);
+    }
+    parts.into_iter().find_map(double_bracket_test)
+}
+
+/// Whether the line holds text in single quotes that fish reads in another
+/// way than the POSIX shells: fish takes a backslash in front of `'` or of
+/// a backslash as an escape there, so its quote may end somewhere else and
+/// what the tree shows as text may be a command to fish.
+fn fish_reads_a_quote_differently(root: tree_sitter::Node<'_>, source: &str) -> bool {
+    tree::any_node(root, &|node| {
+        node.kind() == "raw_string" && {
+            let text = tree::text(node, source);
+            let inside = text.strip_prefix('\'').unwrap_or(text);
+            inside.contains("\\\\") || inside.contains("\\'")
+        }
+    })
 }
 
 /// A group in parentheses or in braces anywhere in the line.
@@ -213,13 +263,23 @@ mod tests {
             .collect()
     }
 
-    fn answer(line: &str) -> ReadOnly {
+    /// A shell of the kind the corpus was recorded with.
+    const ZSH: Shell = Shell {
+        kind: ShellKind::Posix,
+        double_brackets: true,
+    };
+
+    fn answer_in(line: &str, shell: &str) -> ReadOnly {
         check(
             line,
-            ShellKind::Posix,
+            Shell::of(Path::new(shell)),
             &environment(),
             Path::new("/Users/tester"),
         )
+    }
+
+    fn answer(line: &str) -> ReadOnly {
+        check(line, ZSH, &environment(), Path::new("/Users/tester"))
     }
 
     fn read_only(line: &str) -> bool {
@@ -390,7 +450,7 @@ mod tests {
         assert!(!read_only("echo \"xy$(echo $HOME)\""));
         let spaced = check(
             "echo \"xy`echo $HOME`\"",
-            ShellKind::Posix,
+            ZSH,
             &environment(),
             Path::new("/Users/a b"),
         );
@@ -431,17 +491,84 @@ mod tests {
 
     #[test]
     fn only_the_posix_shells_and_fish_are_checked() {
-        let home = Path::new("/Users/tester");
-        let names = environment();
-        assert!(check("ls", ShellKind::Fish, &names, home).is_read_only());
-        for shell in [
-            ShellKind::Pwsh,
-            ShellKind::PowerShell,
-            ShellKind::Cmd,
-            ShellKind::Other,
-        ] {
-            assert!(!check("ls", shell, &names, home).is_read_only());
+        for shell in ["/bin/bash", "/bin/zsh", "/bin/sh", "/bin/dash", "fish"] {
+            assert!(answer_in("ls", shell).is_read_only(), "{shell}");
         }
+        for shell in ["pwsh", "powershell.exe", "cmd.exe", "nu", ""] {
+            assert!(!answer_in("ls", shell).is_read_only(), "{shell}");
+        }
+    }
+
+    #[test]
+    fn the_shell_is_judged_by_the_name_of_its_program() {
+        assert_eq!(Shell::of(Path::new("/opt/homebrew/bin/bash")), ZSH);
+        assert_eq!(
+            Shell::of(Path::new("/bin/dash")),
+            Shell {
+                kind: ShellKind::Posix,
+                double_brackets: false,
+            }
+        );
+        assert_eq!(
+            Shell::of(Path::new("/usr/bin/fish")),
+            Shell {
+                kind: ShellKind::Fish,
+                double_brackets: false,
+            }
+        );
+    }
+
+    #[test]
+    fn a_test_in_double_brackets_is_not_read_only_in_a_shell_without_them() {
+        // dash runs `ls` here, and writes the file `b` in the second line.
+        for line in [
+            "[[ -f a.txt || ls ]]",
+            "[[ a > b ]]",
+            "ls && [[ -f a.txt ]]",
+            "if [[ -f a.txt ]]; then ls; fi",
+            "echo \"ab$([[ -f a.txt ]] && ls)\"",
+        ] {
+            for shell in ["bash", "zsh", "ksh", "mksh"] {
+                assert!(answer_in(line, shell).is_read_only(), "{line} in {shell}");
+            }
+            for shell in ["sh", "dash", "ash", "yash", "fish"] {
+                assert!(!answer_in(line, shell).is_read_only(), "{line} in {shell}");
+            }
+        }
+        // The test is named as the part that did not pass.
+        assert_eq!(
+            answer_in("ls && [[ -f a.txt ]]", "dash"),
+            ReadOnly::No(NotReadOnly {
+                part: Some("[[ -f a.txt ]]".to_string()),
+                commands: 2,
+            })
+        );
+        // Single brackets are a command in every shell.
+        for shell in ["dash", "fish"] {
+            assert!(answer_in("[ -f a.txt ] && ls", shell).is_read_only());
+        }
+    }
+
+    #[test]
+    fn fish_reads_a_backslash_in_single_quotes_as_an_escape() {
+        // To fish the first quote ends at the third `'`, and `id` is a
+        // command of the line.
+        let hidden = r"echo 'a\' '; id; echo \'";
+        assert!(answer_in(hidden, "bash").is_read_only());
+        assert_eq!(
+            answer_in(hidden, "fish"),
+            ReadOnly::No(NotReadOnly {
+                part: None,
+                commands: 0,
+            })
+        );
+        assert!(answer_in(r"echo 'a\\b'", "bash").is_read_only());
+        assert!(!answer_in(r"echo 'a\\b'", "fish").is_read_only());
+        assert!(!answer_in(r"cat 'a.txt' | grep -c 'x\\'", "fish").is_read_only());
+        // A backslash in front of another character is the same text in
+        // both, and so is one outside single quotes.
+        assert!(answer_in(r"echo 'a\nb'", "fish").is_read_only());
+        assert!(answer_in("echo \"a\\\\b\" 'c'", "fish").is_read_only());
     }
 
     #[test]

@@ -41,6 +41,14 @@ pub fn kind(shell: &Path) -> ShellKind {
     }
 }
 
+/// Whether `[[` is a keyword of the shell at `shell`, judged by its file
+/// name: it is in bash, zsh, ksh and mksh. In sh, dash, ash, yash and fish
+/// `[[` is the name of a command, so what stands between the brackets is
+/// read as commands. A shell that is not known counts as one without it.
+pub fn has_double_brackets(shell: &Path) -> bool {
+    matches!(stem(shell).as_str(), "bash" | "zsh" | "ksh" | "mksh")
+}
+
 /// `text` in single quotes for a POSIX shell.
 pub fn posix_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
@@ -570,6 +578,30 @@ mod tests {
             format!("printf '{MARK_FORMAT}'; printf '{MARK_FORMAT}' >&2{separator}{script}")
         } else {
             script.to_string()
+        }
+    }
+
+    #[test]
+    fn only_the_shells_known_to_have_double_brackets_count_as_having_them() {
+        for shell in [
+            "/bin/bash",
+            "/bin/zsh",
+            "/usr/bin/ksh",
+            "mksh",
+            "C:/tools/bash.exe",
+        ] {
+            assert!(has_double_brackets(Path::new(shell)), "{shell}");
+        }
+        for shell in [
+            "/bin/sh",
+            "/bin/dash",
+            "ash",
+            "yash",
+            "/usr/bin/fish",
+            "nu",
+            "",
+        ] {
+            assert!(!has_double_brackets(Path::new(shell)), "{shell}");
         }
     }
 
