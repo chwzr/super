@@ -1291,7 +1291,9 @@ PowerShell or cmd, and works the same way in both modes.
   sleep too.
 - In the main session a `cd` carries over to the next command while it stays
   inside the session folder, with a POSIX shell or fish on macOS and Linux.
-  A command that ends outside it puts the shell back in the session folder.
+  Only a command that ends with exit code 0 moves the shell: one that ends
+  outside the session folder puts the shell back in it, and after a command
+  that failed the shell stays where it was.
   A command that sets its own `EXIT` trap keeps its `cd` too, unless it also
   ends with `exit`. A subagent's commands always start in the session folder, and so does a
   new or resumed conversation. PowerShell, cmd and Bash on Windows start

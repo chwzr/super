@@ -323,14 +323,52 @@ async fn a_cd_carries_over_in_the_main_session_while_it_stays_inside() {
         text.starts_with(&format!("{}\nThe shell is back in", root.display())),
         "{text}"
     );
+}
 
-    // A failing command's cd counts as well.
+/// Only a command that ends with exit code 0 moves the shell. After any
+/// other the shell stays where it was, also when the command ended outside
+/// the session folder and when its exit code 1 is an answer.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_failing_commands_cd_does_not_carry_over() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = canonical(directory.path());
+    std::fs::create_dir_all(root.join("sub/deeper")).unwrap();
     std::fs::create_dir(root.join("other")).unwrap();
+    std::fs::write(root.join("other/notes.txt"), "hay\n").unwrap();
+    let bash = main_session_tool(directory.path());
+
     let result = run(&bash, json!({"command": "cd other && false"}))
         .await
         .unwrap();
     assert!(result.is_error);
-    assert_eq!(pwd(&bash).await, root.join("other").display().to_string());
+    assert_eq!(pwd(&bash).await, root.display().to_string());
+
+    run(&bash, json!({"command": "cd sub"})).await.unwrap();
+    for command in [
+        "cd deeper; exit 3",
+        "cd deeper && false",
+        "cd / && false",
+        "cd ../other && grep needle notes.txt",
+    ] {
+        let result = run(&bash, json!({"command": command})).await.unwrap();
+        let text = result.output_text();
+        assert!(!text.contains("The shell is back in"), "{command}: {text}");
+        assert_ne!(result.details["exitCode"], 0, "{command}");
+        assert_eq!(
+            pwd(&bash).await,
+            root.join("sub").display().to_string(),
+            "{command}"
+        );
+    }
+    // The same commands move the shell once they succeed.
+    run(&bash, json!({"command": "cd deeper && true"}))
+        .await
+        .unwrap();
+    assert_eq!(
+        pwd(&bash).await,
+        root.join("sub/deeper").display().to_string()
+    );
 }
 
 /// A command's own `EXIT` trap does not lose its `cd`, and a command that
@@ -350,12 +388,15 @@ async fn a_cd_carries_over_past_the_commands_own_exit_trap() {
     .unwrap();
     assert_eq!(result.output_text(), "body\ncleanup-ran");
     assert_eq!(pwd(&bash).await, root.join("sub").display().to_string());
-    // The command's own exit code stays.
+    // The command's own exit code stays, and with it the shell where it
+    // was: only a command that succeeded moves it.
     let result = run(&bash, json!({"command": "cd deeper; (exit 3)"}))
         .await
         .unwrap();
     assert!(result.is_error);
     assert_eq!(result.output_text(), "Exit code 3");
+    assert_eq!(pwd(&bash).await, root.join("sub").display().to_string());
+    run(&bash, json!({"command": "cd deeper"})).await.unwrap();
     assert_eq!(
         pwd(&bash).await,
         root.join("sub/deeper").display().to_string()

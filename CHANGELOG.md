@@ -333,10 +333,11 @@
 - `Bash` takes `timeout` in milliseconds, 120,000 by default and 600,000 at
   most, where it took seconds without a default; its `cwd` parameter is gone.
   The shell starts as a login shell from the user's profile (POSIX shells
-  and fish). In the main session a `cd` carries over to the next command
-  while it stays inside the session folder, also past a command's own `EXIT`
-  trap, and a command that removes its own folder gets no error about it
-  that it did not print. A command that starts with a sleep of 25 seconds
+  and fish). In the main session the `cd` of a command that ends with exit
+  code 0 carries over to the next command while it stays inside the session
+  folder, also past a command's own `EXIT` trap, and after a command that
+  failed the shell stays where it was. A command that removes its own
+  folder gets no error about it that it did not print. A command that starts with a sleep of 25 seconds
   or more is refused in the foreground, under PowerShell also one that
   starts with such a `Start-Sleep`. Up to 30,000 characters of output
   come back; longer output is saved to a file, and the agent gets its path

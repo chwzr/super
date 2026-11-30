@@ -10,10 +10,11 @@
 //! - A command that starts with a sleep of
 //!   [`command_rules::LONG_SLEEP_SECONDS`] seconds or more is refused in the
 //!   foreground ([`command_rules::long_leading_sleep`]).
-//! - In the main session a `cd` carries over to the next command while it
-//!   stays inside the session folder; a command that ends outside it puts the
-//!   shell back in the session folder. Everywhere else every command starts
-//!   in the session folder.
+//! - In the main session the `cd` of a command that ended with exit code 0
+//!   carries over to the next command while it stays inside the session
+//!   folder; such a command that ends outside it puts the shell back in the
+//!   session folder, and a command that failed leaves the shell where it
+//!   was. Everywhere else every command starts in the session folder.
 //! - Up to [`MAX_INLINE_CHARS`] characters of output come back with the
 //!   result. Longer output is saved to a file, and the result names the file
 //!   and shows its first [`PREVIEW_BYTES`] bytes.
@@ -250,8 +251,11 @@ impl BashTool {
         if never_ran {
             capture.push(&held);
         }
+        // Only a command that succeeded moves the shell: after any other
+        // exit code it stays where it was.
         if !cancelled
             && !timed_out
+            && exit_code == Some(0)
             && let Some(report) = &report
         {
             went_back |= self.follow_directory(report.path());
