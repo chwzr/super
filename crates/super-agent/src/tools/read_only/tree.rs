@@ -1,7 +1,9 @@
 //! The tree of a line, from the grammar the parts of the spec name their
 //! nodes by.
 
-use tree_sitter::{Node, Parser, Tree};
+use std::ops::ControlFlow;
+
+use tree_sitter::{Node, ParseOptions, ParseState, Parser, Tree};
 
 /// The deepest tree the check follows. The walk goes down the tree one
 /// call per level, so a tree without a limit could use up the stack. No
@@ -9,14 +11,40 @@ use tree_sitter::{Node, Parser, Tree};
 /// hundred commands joined by `&&` stays below it.
 const MAX_DEPTH: usize = 256;
 
-/// The tree of `text`, or nothing when the parser gives none or the tree
-/// is deeper than the check follows.
+/// How often the parser may report progress on one text before it is
+/// stopped. It reports after every hundred of its steps. The longest line
+/// the check reads needs under a thousand reports when it parses without
+/// an error, whatever it is made of, so only a text on which the parser
+/// goes astray is stopped.
+const MAX_REPORTS: usize = 4_000;
+
+/// The tree of `text`, or nothing when the parser gives none, works on the
+/// text for too long, or the tree is deeper than the check follows.
 pub(crate) fn parse(text: &str) -> Option<Tree> {
+    parse_within(text, MAX_REPORTS)
+}
+
+/// The tree of `text`, when the parser needs no more than `reports`
+/// reports of progress for it and the tree is not too deep.
+fn parse_within(text: &str, reports: usize) -> Option<Tree> {
     let mut parser = Parser::new();
     parser
         .set_language(&tree_sitter_bash::LANGUAGE.into())
         .ok()?;
-    let tree = parser.parse(text, None)?;
+    let bytes = text.as_bytes();
+    let mut left = reports;
+    let mut progress = |_: &ParseState| match left.checked_sub(1) {
+        Some(fewer) => {
+            left = fewer;
+            ControlFlow::Continue(())
+        }
+        None => ControlFlow::Break(()),
+    };
+    let tree = parser.parse_with_options(
+        &mut |offset, _| bytes.get(offset..).unwrap_or_default(),
+        None,
+        Some(ParseOptions::new().progress_callback(&mut progress)),
+    )?;
     (!deeper_than(&tree, MAX_DEPTH)).then_some(tree)
 }
 
@@ -92,6 +120,30 @@ mod tests {
         let kinds: Vec<&str> = children(pipeline).iter().map(|node| node.kind()).collect();
         assert_eq!(kinds, ["command", "|", "command"]);
         assert_eq!(text(children(pipeline)[2], source), "wc -l");
+    }
+
+    #[test]
+    fn a_text_the_parser_works_on_for_too_long_gives_no_tree() {
+        let line = vec!["ls"; 3_333].join("|");
+        assert!(parse_within(&line, 10).is_none());
+        assert!(parse_within("ls | wc -l", 10).is_some());
+        // The longest line the check reads, made of the shortest words,
+        // stays far below the limit.
+        let dense = vec!["a"; 5_000].join("|");
+        assert!(parse_within(&dense, MAX_REPORTS / 4).is_some());
+        assert!(parse(&dense).is_some());
+    }
+
+    #[test]
+    fn the_tree_of_a_text_read_in_pieces_is_the_tree_of_the_text() {
+        let source = "cat <<'EOF' | grep -c \"a $(ls)\"\nhello\nEOF\n";
+        let tree = parse(source).expect("the line parses");
+        let mut parser = Parser::new();
+        parser
+            .set_language(&tree_sitter_bash::LANGUAGE.into())
+            .expect("the grammar loads");
+        let whole = parser.parse(source, None).expect("the line parses");
+        assert_eq!(tree.root_node().to_sexp(), whole.root_node().to_sexp());
     }
 
     #[test]
