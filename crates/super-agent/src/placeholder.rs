@@ -922,7 +922,7 @@ A skill is a packaged set of instructions the user or project has set up for a p
 - `skill`: exact name from the listing, no leading slash. Plugin skills use `plugin:skill`. Directory-scoped skills are listed with a path prefix (`apps/web:deploy`); when both scoped and unscoped variants of a name exist, pick the one whose directory contains the files you're working on (most specific wins; unscoped otherwise).
 - `args`: optional arguments to pass through.
 
-Only names from the listing (or that the user typed explicitly) are valid. Built-in CLI commands (`/help`, `/clear`, …) aren't skills. If a `<command-name>` block is already present this turn, the skill is loaded — follow it directly rather than calling again.
+Only names from the listing (or that the user typed explicitly) are valid. Built-in CLI commands (`/help`, `/new`, …) aren't skills. If a `<command-name>` block is already present this turn, the skill is loaded — follow it directly rather than calling again.
 "#,
     ),
     (
