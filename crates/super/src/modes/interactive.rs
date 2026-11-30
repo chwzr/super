@@ -2278,7 +2278,7 @@ fn handle_session_event(
                     ..
                 }) = running_tool_call(&mut app.cells, &tool_call_id)
                 {
-                    *output = shown_output(&tool_name, &result.content, Some(&result.details));
+                    *output = shown_output(&tool_name, &result.content);
                     *err_slot = is_error;
                     *done = true;
                 }
@@ -5058,15 +5058,12 @@ fn open_model_picker(
 }
 
 /// What the transcript shows under a tool call of `tool_name` whose result
-/// is `content` with `details`: the text the model gets, except where that
-/// is made for the model. A waited `Agent` shows the child's report without
-/// the block of its id and usage, `ListAgents` one line per agent in place
-/// of its JSON, and `Skill` the skill's text without the lines around it.
-pub(crate) fn shown_output(
-    tool_name: &str,
-    content: &[super_ai::ContentBlock],
-    details: Option<&serde_json::Value>,
-) -> String {
+/// is `content`: the text the model gets, except where that is made for
+/// the model. A waited `Agent` shows the child's report without the block
+/// of its id and usage, and `Skill` the skill's text without the lines
+/// around it. `ListAgents` prints its listing to be read, so it is shown
+/// as it is.
+pub(crate) fn shown_output(tool_name: &str, content: &[super_ai::ContentBlock]) -> String {
     let texts: Vec<&str> = content
         .iter()
         .filter_map(|block| match block {
@@ -5080,26 +5077,6 @@ pub(crate) fn shown_output(
         "Agent" | "Skill" if texts.len() == 2 && texts[1].starts_with("<agent-result>") => {
             texts[0].to_string()
         }
-        "ListAgents" => match details
-            .and_then(|details| details.get("agents"))
-            .and_then(serde_json::Value::as_array)
-        {
-            Some(agents) => agents
-                .iter()
-                .map(|agent| {
-                    let field = |name: &str| agent[name].as_str().unwrap_or_default().to_string();
-                    format!(
-                        "{} · {} · {} · {}",
-                        field("name"),
-                        field("id"),
-                        field("type"),
-                        field("status")
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join("\n"),
-            None => texts.join("\n"),
-        },
         "Skill" => {
             let text = texts.join("\n");
             match (text.find("<content>\n"), text.rfind("\n</content>")) {
@@ -9860,13 +9837,13 @@ mod tests {
             None,
         );
         assert_eq!(
-            shown_output("Skill", &[super_ai::ContentBlock::text(loaded)], None),
+            shown_output("Skill", &[super_ai::ContentBlock::text(loaded)]),
             "# Writing a dynamic workflow\nStep one."
         );
         // A skill that ran in an agent shows the agent's report, without
         // the block of its id and usage.
         assert_eq!(
-            shown_output("Skill", &[super_ai::ContentBlock::text("REPORT")], None),
+            shown_output("Skill", &[super_ai::ContentBlock::text("REPORT")]),
             "REPORT"
         );
         let forked = [
@@ -9876,7 +9853,7 @@ mod tests {
             ),
         ];
         assert_eq!(
-            shown_output("Skill", &forked, None),
+            shown_output("Skill", &forked),
             "FORKY-REPORT line one\nline two"
         );
     }
@@ -9889,22 +9866,17 @@ mod tests {
                 "<agent-result>\n<agent-id>az8ppyms5</agent-id>\n<usage></usage>\n</agent-result>",
             ),
         ];
-        assert_eq!(shown_output("Agent", &report, None), "CHILD-REPORT");
-        let listing = serde_json::json!({"agents": [
-            {"name": "Helper X", "id": "a1b2c3d4e", "type": "general-purpose", "status": "running"},
-            {"name": "Checker", "id": "a5f6g7h8i", "type": "checker", "status": "completed"},
-        ]});
-        let content = [super_ai::ContentBlock::text(listing.to_string())];
-        assert_eq!(
-            shown_output("ListAgents", &content, Some(&listing)),
-            "Helper X · a1b2c3d4e · general-purpose · running\nChecker · a5f6g7h8i · checker · completed"
-        );
+        assert_eq!(shown_output("Agent", &report), "CHILD-REPORT");
+        // The listing is printed to be read, and shown as the model gets it.
+        let listing = "Subagents (2):\n  helper [3fa9c1]  ·  a1b2c3d4e  ·  general-purpose  ·  running\n  a5f6g7h8i [0c9d2e]  ·  checker  ·  completed";
+        let content = [super_ai::ContentBlock::text(listing)];
+        assert_eq!(shown_output("ListAgents", &content), listing);
         // Every other tool shows what the model gets.
         let plain = [
             super_ai::ContentBlock::text("one"),
             super_ai::ContentBlock::text("two"),
         ];
-        assert_eq!(shown_output("Bash", &plain, None), "one\ntwo");
+        assert_eq!(shown_output("Bash", &plain), "one\ntwo");
     }
 
     /// A terminal that attached during a call shows it from the history

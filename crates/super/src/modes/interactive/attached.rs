@@ -304,13 +304,7 @@ pub(super) fn transcript_cells(session: &Arc<super_coding::AgentSession>) -> Vec
                                 id: call.id.clone(),
                                 title: tool_title(&call.name, &call.arguments, manager.cwd()),
                                 output: result
-                                    .map(|result| {
-                                        super::shown_output(
-                                            &call.name,
-                                            &result.content,
-                                            result.details.as_ref(),
-                                        )
-                                    })
+                                    .map(|result| super::shown_output(&call.name, &result.content))
                                     .unwrap_or_default(),
                                 is_error: result.is_some_and(|result| result.is_error),
                                 done: result.is_some() || in_flight != Some(index),

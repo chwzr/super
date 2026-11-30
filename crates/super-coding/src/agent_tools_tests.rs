@@ -1396,68 +1396,188 @@ async fn an_agent_writes_to_main_through_the_queue_of_its_parent() {
     );
 }
 
+/// `ListAgents` prints its listing as text: a heading with the number of
+/// agents, a row for each, and on a long listing a last line with the
+/// cursor of the next page. The details hold the same as data.
 #[tokio::test]
-async fn list_agents_lists_name_id_type_and_status_in_pages() {
+async fn list_agents_prints_a_row_for_each_agent_in_pages() {
     let count = PAGE_SIZE + 5;
     let fixture = fixture(vec![("quick", vec![Some(text("ok")); count])]);
     let registry = fixture.registry();
+    let tool = fixture.tool("ListAgents");
+    let list = |args: Value| {
+        let tool = tool.clone();
+        async move {
+            tool.execute("call", args, CancellationToken::new(), None)
+                .await
+        }
+    };
+    // A session without agents has a section without rows.
+    let none = list(json!({})).await.unwrap();
+    assert_eq!(none.output_text(), "Subagents (0):");
+    assert_eq!(none.details, json!({"agents": []}));
+
     for index in 0..count {
+        let mut request = request(&format!("agent {index}"), "quick", false);
+        if index == 0 {
+            request.name = Some("first".into());
+        }
+        registry
+            .start(request, "call", CancellationToken::new())
+            .await
+            .unwrap();
+    }
+    let all = registry.list();
+    let first = list(json!({"channel": "anything", "q": "ignored"}))
+        .await
+        .unwrap();
+    let text = first.output_text();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), PAGE_SIZE + 2, "{text}");
+    assert_eq!(lines[0], format!("Subagents ({count}):"));
+    // A named agent's row: its name with its ref, its id, type and status.
+    assert_eq!(
+        lines[1],
+        format!(
+            "  first [{}]  ·  {}  ·  general-purpose  ·  completed",
+            all[0].short_ref, all[0].id
+        )
+    );
+    // An agent without a name is addressed by its id, which stands in the
+    // name's place.
+    assert_eq!(
+        lines[2],
+        format!(
+            "  {} [{}]  ·  general-purpose  ·  completed",
+            all[1].id, all[1].short_ref
+        )
+    );
+    // The last line gives the cursor of the next page.
+    assert_eq!(
+        lines[PAGE_SIZE + 1],
+        format!("Next page (5 more): cursor \"{PAGE_SIZE}\"")
+    );
+    // The details hold the page as data, for clients.
+    let agents = first.details["agents"].as_array().unwrap();
+    assert_eq!(agents.len(), PAGE_SIZE);
+    assert_eq!(
+        agents[0],
+        json!({"id": all[0].id, "name": "first", "ref": all[0].short_ref, "description": "agent 0", "type": "general-purpose", "status": "completed"})
+    );
+    assert_eq!(
+        agents[1],
+        json!({"id": all[1].id, "ref": all[1].short_ref, "description": "agent 1", "type": "general-purpose", "status": "completed"})
+    );
+    assert_eq!(first.details["nextCursor"], PAGE_SIZE.to_string());
+
+    let second = list(json!({"cursor": first.details["nextCursor"]}))
+        .await
+        .unwrap();
+    let text = second.output_text();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 6, "{text}");
+    assert_eq!(lines[0], format!("Subagents ({count}):"));
+    assert!(lines[5].starts_with(&format!("  {} [", all[count - 1].id)));
+    let agents = second.details["agents"].as_array().unwrap();
+    assert_eq!(agents.len(), 5);
+    assert_eq!(agents[4]["description"], format!("agent {}", count - 1));
+    assert!(second.details.get("nextCursor").is_none());
+    // A cursor written as a number is taken as the one the listing gave.
+    assert_eq!(
+        tool.prepare_arguments(json!({"cursor": PAGE_SIZE})),
+        json!({"cursor": PAGE_SIZE.to_string()})
+    );
+    let bad = list(json!({"cursor": "later"})).await.err().unwrap();
+    assert_eq!(
+        bad.to_string(),
+        "cursor 'later' is not one ListAgents gave; leave it out to list from the start."
+    );
+}
+
+/// Every agent has a short ref, which the listing prints after its name. A
+/// name or an id with a ref after it addresses exactly the agent of that
+/// row, also one whose name a newer agent was given.
+#[tokio::test]
+async fn a_ref_after_a_name_or_an_id_addresses_exactly_that_agent() {
+    let fixture = fixture_with(|_| Vec::new(), vec![("quick", vec![Some(text("ok")); 5])]).quiet();
+    let registry = fixture.registry();
+    for name in [Some("same"), Some("same"), None] {
         registry
             .start(
-                request(&format!("agent {index}"), "quick", false),
+                AgentRequest {
+                    name: name.map(str::to_string),
+                    ..request("Work", "quick", false)
+                },
                 "call",
                 CancellationToken::new(),
             )
             .await
             .unwrap();
     }
-    let tool = fixture.tool("ListAgents");
-    let first = tool
-        .execute(
-            "call",
-            json!({"channel": "anything", "q": "ignored"}),
-            CancellationToken::new(),
-            None,
-        )
-        .await
-        .unwrap();
-    let page: Value = serde_json::from_str(&first.output_text()).unwrap();
-    let agents = page["agents"].as_array().unwrap();
-    assert_eq!(agents.len(), PAGE_SIZE);
-    let all = registry.list();
+    let agents = registry.list();
+    let (older, newer, unnamed) = (&agents[0], &agents[1], &agents[2]);
+    for agent in &agents {
+        assert_eq!(agent.short_ref.len(), 6, "{}", agent.short_ref);
+        assert!(
+            agent
+                .short_ref
+                .chars()
+                .all(|digit| digit.is_ascii_digit() || ('a'..='f').contains(&digit)),
+            "{}",
+            agent.short_ref
+        );
+    }
+    assert_ne!(older.short_ref, newer.short_ref);
+    let found = |to: String| registry.find(&to).map(|agent| agent.id);
+    // The bare name is the newest agent; the ref reaches the older one.
+    assert_eq!(found("same".into()).unwrap(), newer.id);
     assert_eq!(
-        agents[0],
-        json!({"id": all[0].id, "description": "agent 0", "type": "general-purpose", "status": "completed"})
+        found(format!("same [{}]", older.short_ref)).unwrap(),
+        older.id
     );
-    assert_eq!(page["nextCursor"], PAGE_SIZE.to_string());
-    let second = tool
-        .execute(
-            "call",
-            json!({"cursor": page["nextCursor"]}),
-            CancellationToken::new(),
-            None,
-        )
-        .await
-        .unwrap();
-    let page: Value = serde_json::from_str(&second.output_text()).unwrap();
-    let agents = page["agents"].as_array().unwrap();
-    assert_eq!(agents.len(), 5);
-    assert_eq!(agents[4]["description"], format!("agent {}", count - 1));
-    assert!(page.get("nextCursor").is_none());
-    let bad = tool
-        .execute(
-            "call",
-            json!({"cursor": "later"}),
-            CancellationToken::new(),
-            None,
-        )
-        .await
-        .err()
-        .unwrap();
     assert_eq!(
-        bad.to_string(),
-        "cursor 'later' is not one ListAgents gave; leave it out to list from the start."
+        found(format!("same [{}]", newer.short_ref)).unwrap(),
+        newer.id
     );
+    // An id takes its ref too, as the row of an agent without a name
+    // prints it, and the case of a ref's letters does not matter.
+    assert_eq!(
+        found(format!("{} [{}]", unnamed.id, unnamed.short_ref)).unwrap(),
+        unnamed.id
+    );
+    assert_eq!(
+        found(format!("{} [{}]", older.id, older.short_ref.to_uppercase())).unwrap(),
+        older.id
+    );
+    // A ref with another agent's name, and a ref no agent has, find none.
+    for to in [
+        format!("same [{}]", unnamed.short_ref),
+        format!("other [{}]", older.short_ref),
+        "same [000000]".to_string(),
+    ] {
+        assert_eq!(
+            found(to.clone()).unwrap_err().to_string(),
+            format!("No agent of this session is listed as '{to}'; ListAgents lists them.")
+        );
+    }
+    // SendMessage delivers to the agent of the row.
+    let sent = fixture
+        .tool("SendMessage")
+        .execute(
+            "call",
+            json!({"to": format!("same [{}]", older.short_ref), "message": "you, specifically"}),
+            CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(sent.details["to"], json!(older.id));
+    let session = fixture.session.clone();
+    eventually("the run ends", || {
+        session.tasks().iter().all(|task| !task.status.is_running())
+    })
+    .await;
+    assert_eq!(fixture.seen.count("quick"), 4);
 }
 
 #[tokio::test]

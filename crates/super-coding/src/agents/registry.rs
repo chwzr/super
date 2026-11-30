@@ -17,6 +17,12 @@
 //! others are reached by their ids. The call's `description` says what the
 //! agent does and is no name.
 //!
+//! Every agent also has a short ref, six hex digits made from its id (more
+//! when an earlier agent of the session has the same six). `ListAgents`
+//! prints it after the agent's name as ` [ref]`, and a message sent to a
+//! name or an id with that ref after it reaches exactly that agent, also
+//! one whose name a newer agent was given.
+//!
 //! An agent's session is stored like any session, in the folder of agents
 //! of its parent's session file
 //! ([`agents_dir`](crate::session::manager::agents_dir)), as
@@ -103,6 +109,42 @@ pub(crate) fn checked_name(name: &str) -> anyhow::Result<&str> {
         );
     }
     Ok(name)
+}
+
+/// How many hex digits a ref has: the first of these that tells its agent
+/// apart from the agents before it.
+const REF_LENGTHS: [usize; 4] = [6, 8, 10, 12];
+
+/// The ref of the agent `id`: the first six hex digits of a number made
+/// from the id, and more of them, up to twelve, while `taken` says an
+/// earlier agent has those. The same id among the same earlier agents gets
+/// the same ref, so a session loaded again prints the refs it printed
+/// before.
+fn short_ref(id: &str, taken: impl Fn(&str) -> bool) -> String {
+    // FNV-1a over the id's bytes, then mixed so that every digit depends
+    // on all of them.
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in id.bytes() {
+        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash = (hash ^ (hash >> 33)).wrapping_mul(0xff51_afd7_ed55_8ccd);
+    hash = (hash ^ (hash >> 33)).wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    let digits = format!("{:016x}", hash ^ (hash >> 33));
+    REF_LENGTHS
+        .iter()
+        .map(|&length| &digits[..length])
+        .find(|short| !taken(short))
+        .unwrap_or(&digits[..REF_LENGTHS[REF_LENGTHS.len() - 1]])
+        .to_string()
+}
+
+/// `to` taken apart when it ends in a ref as a listing prints one, such as
+/// `worker [3fa9c1]`: what stands before the ref, and the ref.
+fn with_ref(to: &str) -> Option<(&str, &str)> {
+    let (address, short) = to.strip_suffix(']')?.rsplit_once(" [")?;
+    let is_ref = (REF_LENGTHS[0]..=REF_LENGTHS[REF_LENGTHS.len() - 1]).contains(&short.len())
+        && short.chars().all(|digit| digit.is_ascii_hexdigit());
+    is_ref.then_some((address.trim(), short))
 }
 
 /// Whether `text` has the shape of an agent's id: `a` and eight lower-case
@@ -201,6 +243,11 @@ pub struct AgentInfo {
     /// has none and is addressed by its id.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Its short ref among the agents of its session, six to twelve hex
+    /// digits: what `ListAgents` prints after its name, and what a message
+    /// names after a name or an id to reach exactly this agent.
+    #[serde(rename = "ref")]
+    pub short_ref: String,
     /// A few words on what it does: the `description` of its `Agent` call,
     /// or what its workflow or job calls it.
     pub description: String,
@@ -241,6 +288,8 @@ pub(crate) enum Delivery {
 pub(crate) struct AgentRecord {
     id: String,
     name: Option<String>,
+    /// Set when the record joins its registry ([`enlist`]).
+    short_ref: std::sync::OnceLock<String>,
     description: String,
     agent_type: String,
     origin: AgentOrigin,
@@ -310,6 +359,7 @@ impl AgentRecord {
         AgentRecord {
             id,
             name,
+            short_ref: std::sync::OnceLock::new(),
             description,
             agent_type,
             origin: AgentOrigin::Agent,
@@ -331,6 +381,7 @@ impl AgentRecord {
         AgentRecord {
             id: stored.id.clone(),
             name: stored.name.clone(),
+            short_ref: std::sync::OnceLock::new(),
             description: stored.description.clone(),
             agent_type: stored.agent_type.clone(),
             origin: stored.origin.clone(),
@@ -344,6 +395,11 @@ impl AgentRecord {
             }),
             stored: Some(stored),
         }
+    }
+
+    /// The agent's ref; empty until the record has joined its registry.
+    fn short_ref(&self) -> &str {
+        self.short_ref.get().map_or("", String::as_str)
     }
 
     /// The agent's session, when it was built.
@@ -432,6 +488,7 @@ impl AgentRecord {
         AgentInfo {
             id: self.id.clone(),
             name: self.name.clone(),
+            short_ref: self.short_ref().to_string(),
             description: self.description.clone(),
             agent_type: self.agent_type.clone(),
             status,
@@ -506,7 +563,8 @@ impl AgentRegistry {
         agents
     }
 
-    /// The agent with this id, else the newest agent with this name.
+    /// The agent with this id, else the newest agent with this name; with
+    /// a ref after either (`worker [3fa9c1]`), the agent with that ref.
     pub fn find(&self, id_or_name: &str) -> anyhow::Result<AgentInfo> {
         let record = self.resolve(id_or_name, |_| true)?;
         Ok(record.info(self.owner.upgrade().as_deref()))
@@ -553,7 +611,7 @@ impl AgentRegistry {
     /// Add an agent. A record built from a stored session joins the same
     /// way as one [`AgentRegistry::start`] made.
     pub(crate) fn insert(&self, record: Arc<AgentRecord>) {
-        self.records.lock().unwrap().push(record);
+        enlist(&mut self.records.lock().unwrap(), record);
     }
 
     /// Add every agent stored in the owner's folder of agents that the
@@ -576,7 +634,7 @@ impl AgentRegistry {
             if records.iter().any(|record| record.id == agent.id) {
                 continue;
             }
-            records.push(Arc::new(AgentRecord::stored(agent)));
+            enlist(&mut records, Arc::new(AgentRecord::stored(agent)));
             added += 1;
         }
         added
@@ -876,7 +934,8 @@ impl AgentRegistry {
 
     /// The agent with this id, else the newest agent with this name, among
     /// those `known` admits. An agent whose name a newer one was given is
-    /// found by its id.
+    /// found by its id, or by the name or the id with its ref after it, as
+    /// a listing prints its row.
     fn resolve(
         &self,
         id_or_name: &str,
@@ -884,6 +943,19 @@ impl AgentRegistry {
     ) -> anyhow::Result<Arc<AgentRecord>> {
         let records = self.records.lock().unwrap();
         let mut admitted = records.iter().filter(|record| known(record));
+        if let Some((address, short)) = with_ref(id_or_name) {
+            return admitted
+                .find(|record| {
+                    record.short_ref().eq_ignore_ascii_case(short)
+                        && (record.id == address || record.name.as_deref() == Some(address))
+                })
+                .cloned()
+                .with_context(|| {
+                    format!(
+                        "No agent of this session is listed as '{id_or_name}'; ListAgents lists them."
+                    )
+                });
+        }
         if let Some(record) = admitted.clone().find(|record| record.id == id_or_name) {
             return Ok(record.clone());
         }
@@ -1030,6 +1102,16 @@ impl AgentRegistry {
             handle.finish(ended);
         }
     }
+}
+
+/// Add `record` to `records`, the agents of one registry, with its ref
+/// ([`short_ref`]) among them.
+fn enlist(records: &mut Vec<Arc<AgentRecord>>, record: Arc<AgentRecord>) {
+    let short = short_ref(&record.id, |short| {
+        records.iter().any(|known| known.short_ref() == short)
+    });
+    let _ = record.short_ref.set(short);
+    records.push(record);
 }
 
 /// Make the worktree of an agent with `isolation: "worktree"` again before
@@ -1457,4 +1539,60 @@ pub(crate) async fn agent_worktree(
                 "Could not make a worktree for the agent: {error}. Leave isolation out to run the agent in this folder."
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_ref_is_six_hex_digits_of_the_id_and_more_while_they_are_taken() {
+        let short = short_ref("a1b2c3d4e", |_| false);
+        assert_eq!(short.len(), 6);
+        assert!(short.chars().all(|digit| digit.is_ascii_hexdigit()));
+        assert_eq!(short, short.to_lowercase());
+        // The same id has the same ref, and another id another one.
+        assert_eq!(short_ref("a1b2c3d4e", |_| false), short);
+        assert_ne!(short_ref("a1b2c3d4f", |_| false), short);
+        // An earlier agent with the same digits: more of them.
+        let longer = short_ref("a1b2c3d4e", |taken| taken.len() < 10);
+        assert_eq!(longer.len(), 10);
+        assert!(longer.starts_with(&short));
+        assert_eq!(short_ref("a1b2c3d4e", |_| true).len(), 12);
+    }
+
+    #[test]
+    fn a_ref_is_read_from_the_end_of_what_a_message_names() {
+        assert_eq!(with_ref("worker [3fa9c1]"), Some(("worker", "3fa9c1")));
+        assert_eq!(
+            with_ref("a1b2c3d4e [0123456789AB]"),
+            Some(("a1b2c3d4e", "0123456789AB"))
+        );
+        for plain in [
+            "worker",
+            "worker [3fa9c]",
+            "worker [3fa9c1x]",
+            "worker [0123456789abc]",
+            "worker[3fa9c1]",
+            "worker [3fa9c1] x",
+            "[3fa9c1]",
+        ] {
+            assert_eq!(with_ref(plain), None, "{plain}");
+        }
+    }
+
+    #[test]
+    fn a_name_that_looks_like_an_id_is_told_apart_by_its_shape() {
+        assert!(is_id_shaped("a1b2c3d4e"));
+        assert!(is_id_shaped("architect"));
+        for other in [
+            "a1b2c3d4",
+            "a1b2c3d4e5",
+            "b1b2c3d4e",
+            "A1b2c3d4e",
+            "a1b2-3d4e",
+        ] {
+            assert!(!is_id_shaped(other), "{other}");
+        }
+    }
 }

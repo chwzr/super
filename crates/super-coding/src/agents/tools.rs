@@ -435,16 +435,50 @@ pub struct ListAgentsTool {
 }
 
 /// An agent as the listing's details give it to clients: its id, its name
-/// when it has one, its description, its type and its status.
+/// when it has one, its ref, its description, its type and its status.
 fn listed(agent: &super::AgentInfo) -> Value {
     let mut listed = json!({"id": agent.id});
     if let Some(name) = &agent.name {
         listed["name"] = json!(name);
     }
+    listed["ref"] = json!(agent.short_ref);
     listed["description"] = json!(agent.description);
     listed["type"] = json!(agent.agent_type);
     listed["status"] = json!(agent.status);
     listed
+}
+
+/// What sets the fields of a row of the listing apart.
+const FIELD_BREAK: &str = "  ·  ";
+
+/// One row of the listing: the agent's name with its ref, its id, its type
+/// and its status. An agent without a name has its id in the name's place,
+/// since that is what a message to it names, and the id is not said twice.
+fn listing_row(agent: &super::AgentInfo) -> String {
+    let mut fields = match &agent.name {
+        Some(name) => vec![format!("{name} [{}]", agent.short_ref), agent.id.clone()],
+        None => vec![format!("{} [{}]", agent.id, agent.short_ref)],
+    };
+    fields.push(agent.agent_type.clone());
+    fields.push(agent.status.to_string());
+    format!("  {}", fields.join(FIELD_BREAK))
+}
+
+/// The listing as the model reads it: one section for each kind of agent,
+/// which here is the one kind a session reaches, the agents it started. The
+/// section has a heading with the number of its agents (`total`) and a row
+/// for each agent of the page. When more agents follow the page, the last
+/// line gives the cursor that lists them (`next`).
+fn listing_text(page: &[super::AgentInfo], total: usize, next: Option<usize>) -> String {
+    let mut lines = vec![format!("Subagents ({total}):")];
+    lines.extend(page.iter().map(listing_row));
+    if let Some(next) = next {
+        lines.push(format!(
+            "Next page ({} more): cursor \"{next}\"",
+            total.saturating_sub(next)
+        ));
+    }
+    lines.join("\n")
 }
 
 #[async_trait::async_trait]
@@ -483,9 +517,13 @@ impl AgentTool for ListAgentsTool {
         })
     }
 
+    /// A cursor written as a number is the cursor the listing gave.
     fn prepare_arguments(&self, mut args: Value) -> Value {
         if let Some(object) = args.as_object_mut() {
             drop_nulls(object, &["channel", "q", "cursor"]);
+            if let Some(cursor) = object.get("cursor").and_then(Value::as_u64) {
+                object.insert("cursor".into(), Value::String(cursor.to_string()));
+            }
         }
         args
     }
@@ -512,20 +550,17 @@ impl AgentTool for ListAgentsTool {
         // The agents this session started; a workflow's or a job's children
         // run as their workflow or job says.
         let agents = registry.list_started();
-        let page: Vec<Value> = agents
-            .iter()
-            .skip(start)
-            .take(PAGE_SIZE)
-            .map(listed)
-            .collect();
-        let mut listing = json!({"agents": page});
-        let next = start.saturating_add(PAGE_SIZE);
-        if next < agents.len() {
-            listing["nextCursor"] = Value::String(next.to_string());
+        let page: Vec<super::AgentInfo> =
+            agents.iter().skip(start).take(PAGE_SIZE).cloned().collect();
+        let next = Some(start.saturating_add(PAGE_SIZE)).filter(|next| *next < agents.len());
+        // The model reads the listing as text; clients get it as data.
+        let mut details = json!({"agents": page.iter().map(listed).collect::<Vec<Value>>()});
+        if let Some(next) = next {
+            details["nextCursor"] = Value::String(next.to_string());
         }
         Ok(ToolResult {
-            content: vec![ContentBlock::text(serde_json::to_string_pretty(&listing)?)],
-            details: listing,
+            content: vec![ContentBlock::text(listing_text(&page, agents.len(), next))],
+            details,
             ..Default::default()
         })
     }

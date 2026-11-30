@@ -196,6 +196,9 @@ async fn a_session_loaded_again_rebuilds_its_agents_and_resumes_one_from_its_tra
     assert_eq!(rebuilt[1].status, TaskStatus::Stopped);
     assert_eq!(rebuilt[1].name.as_deref(), Some("held"));
     assert_eq!(rebuilt[1].description, "Held");
+    // Both have the refs they had before.
+    assert_eq!(rebuilt[0].short_ref, work.short_ref);
+    assert_eq!(rebuilt[1].short_ref, held.short_ref);
     assert_eq!(registry(&second).find("held").unwrap().id, held.id);
     // Nothing of them is loaded yet.
     assert!(registry(&second).built_sessions().is_empty());

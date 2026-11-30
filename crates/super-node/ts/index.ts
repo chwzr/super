@@ -130,6 +130,8 @@ export interface AgentInfo {
   path: string
   /** The name it is addressed by, when it was given one. */
   name?: string
+  /** Its short ref among the session's agents: six to twelve hex digits. */
+  ref: string
   /** A few words on what it does. */
   description: string
   type: string
