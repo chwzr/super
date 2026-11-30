@@ -266,7 +266,9 @@ stopped and whose `finish(TaskOutcome)` ends it and queues its notice.
 tool that names its output file after it. `AgentSession::queue_entry(message,
 Priority)` queues anything else that reaches the agent from outside a tool
 call, with the priority `Now`, `Next` (the default) or `Later`; a monitor's
-events go this way, as `super_coding::monitor_event` messages. A tool in
+events go this way, as `super_coding::monitor_event` messages, and so does
+what a monitor says itself while it runs
+(`super_coding::notifications::monitor_notice`). A tool in
 `super-agent`, which cannot see the session, reaches the registry through
 `ToolSession::tasks` (`super_agent::TaskHost`), as `Bash` does with
 `run_in_background`.
@@ -397,7 +399,8 @@ also offers `ScheduleWakeup`, `EnterWorktree` and `ExitWorktree`.
 
 `ScheduleWakeup` schedules the session's one pending wake-up
 (`AgentSession::wakeups()`, `super_coding::Wakeups`: `pending`, `stop`,
-`running_loop`). Its delay is kept between 60 and 3,600 seconds. When it is
+`running_loop`). Its delay is kept between 60 and 3,600 seconds, and
+`Wakeups::schedule` refuses a wake-up without a prompt. When it is
 due its prompt is queued with `Priority::Later`, as a `custom` message of type
 `wakeup`, which starts a run of an idle session like a notice does. It holds
 the session (`has_background_work`) until then, but `wait_for_background_work`
@@ -409,7 +412,9 @@ session (`Wakeups::stored`, `super_coding::wakeup::StoredWakeups`) and come
 back with it; `resume_stored_work` starts them. A self-paced loop
 (`IterativeRuntime::start_self_paced`, which the terminal's `/loop` without an
 interval uses in the advanced mode) runs its rounds as turns of the session
-itself, each a `custom` message of type `loop_round`; the model continues it
+itself, each a `custom` message of type `loop_round` that brings the loop's
+prompt in the first round and after that the prompt of the wake-up that
+starts the round; the model continues it
 with `ScheduleWakeup` and ends it with `stop`, and it ends by itself when the
 session has nothing left to do and no wake-up is pending, or after 100 rounds.
 

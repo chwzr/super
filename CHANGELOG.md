@@ -69,16 +69,24 @@
 - `Monitor`, in the advanced mode, watches a script or a WebSocket in the
   background and brings each line of the script's output, or each frame,
   to the agent as an event; lines within 200 ms come as one. A monitor ends
-  after `timeout_ms`, five minutes by default and ten at most, and one with
-  more than 60 events within a minute is stopped. Its events are `custom`
-  messages of type `monitor_event`.
+  after `timeout_ms`, five minutes when the call names none and ten at most.
+  It has a budget of ten events and gains one every two seconds: an event
+  beyond it is dropped, the agent is told how many were before the next one
+  that passes, and a monitor whose events have been dropped for more than 30
+  seconds is stopped. At its time limit the last notice names the limit and
+  the events delivered. An error on a socket is told in a notice of its own
+  before the notice of the close, which carries the close code and reason,
+  and a refused upgrade is reported with its HTTP status. An event says how
+  many characters were cut from a line longer than 10,000. Its events are
+  `custom` messages of type `monitor_event`.
 - `TaskStop`, in the advanced mode, stops a background task by id or by
   name, with `task_id` or its older name `shell_id`. `Monitor` and
   `TaskStop` come with `Bash`.
 - Rust SDK: `ToolSession::shell` and `ToolSession::tasks` give a tool the
   main session's shell folder and the session's background tasks
-  (`super_agent::TaskHost`); `BackgroundTasks::new_id` and
-  `super_coding::monitor_event` are new.
+  (`super_agent::TaskHost`); `BackgroundTasks::new_id`,
+  `super_coding::monitor_event` and
+  `super_coding::notifications::monitor_notice` are new.
 - Subagents, in the advanced mode with the `Subagents` switch on, are
   started with `Agent`, written to with `SendMessage` and listed with
   `ListAgents`; `TaskStop` stops one in the background. A child runs in the
@@ -153,9 +161,10 @@
   `super_coding::session::manager::workflows_dir` and
   `super_workflow::Journal::completed`.
 - `ScheduleWakeup`, in the advanced mode, brings the agent back after a
-  delay of one minute to one hour, with the prompt it gave or with the next
-  round of a self-paced loop, or ends the loop. A session has one pending
-  wake-up, which keeps a session in the daemon loaded.
+  delay of one minute to one hour with the prompt it gave, as a turn of its
+  own or as the next round of a self-paced loop, or ends the loop. A call
+  that does not stop needs its delay, its reason and its prompt. A session
+  has one pending wake-up, which keeps a session in the daemon loaded.
 - `EnterWorktree` and `ExitWorktree`, in the advanced mode, move the session
   into a git worktree and back: a new one under `.super/worktrees/` on a new
   branch, or one of the repository that exists. While the session is there,
@@ -363,10 +372,13 @@
   for each shell family.
 
 - In the advanced mode `/loop` without an interval runs self-paced in the
-  session itself: each round is a turn with the goal, the model schedules the
-  next one with `ScheduleWakeup` or ends the loop, a round that leaves nothing
-  running and nothing scheduled ends it, and it stops after 100 rounds at
-  most (`--iterations` sets fewer). It no longer runs its iterations back to
+  session itself: the first round is a turn with the goal, the model
+  schedules the next one with `ScheduleWakeup`, which brings the prompt of
+  that call, or ends the loop, a round that leaves nothing running and
+  nothing scheduled ends it, and it stops after 100 rounds at most
+  (`--iterations` sets fewer). The terminal folds consecutive rounds whose
+  wake-up was marked `noop` into one line with their count. It no longer
+  runs its iterations back to
   back in a child session there. `/loop` with an interval, `/loop` in the
   basic mode and `/autoresearch` work as before. The `/loop` command's
   description in the command list reads "Run a goal loop".

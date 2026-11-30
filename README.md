@@ -223,12 +223,15 @@ Use a loop for repeated work:
 ```
 
 In the advanced mode, a loop without an interval is self-paced and runs in the
-session itself. Each round is a turn with your goal. At the end of a round the
-agent calls `ScheduleWakeup` to say when the next round starts, between one
-minute and one hour later, or that the loop is over. The loop also ends when a
+session itself. The first round is a turn with your goal. At the end of a
+round the agent calls `ScheduleWakeup` to say when the next round starts,
+between one minute and one hour later, and with which prompt, which is meant
+to be your goal again, or that the loop is over. The loop also ends when a
 round leaves nothing running and no wake-up pending, and after 100 rounds at
 most. Your own prompts and the notices of background tasks can come between
-rounds; a wake-up scheduled in them continues the loop too. See
+rounds; a wake-up scheduled in them continues the loop too. Rounds after
+which the agent reports that nothing changed fold into one line of the
+transcript, with their count. See
 [Wake-ups and worktrees](#wake-ups-and-worktrees).
 
 In the basic mode, a loop without an interval runs its iterations back to back
@@ -1330,10 +1333,16 @@ In the advanced mode two tools come with `Bash`:
   script writes to its standard output reaches the agent as an event, and
   lines that arrive within 200 ms come as one; standard error goes only to
   the monitor's output file. With `ws`, each text frame is an event, a binary
-  frame shows as a short line, and a close from the server ends the watch. A
-  monitor ends after `timeout_ms`, five minutes by default and ten at most,
-  and one that brings more than 60 events within a minute is stopped. The
-  agent is told when a monitor ends.
+  frame shows as `[binary frame, N bytes]`, and a close from the server ends
+  the watch; an error on the socket is told first, in a notice of its own. A
+  monitor ends after `timeout_ms`, five minutes when the call names none and
+  ten at most. A monitor has a budget of events: ten at once, and one more
+  every two seconds. An event beyond the budget is dropped and counted, the
+  agent is told how many before the next event that passes, and a monitor
+  whose events have been dropped for more than 30 seconds is stopped; all of
+  it stays in the output file. The agent is told when a monitor ends. At its
+  time limit the notice names the limit and the events delivered, and the
+  notice of a socket's close its close code and reason.
 - `TaskStop` stops a background task by its id or its name: a command, a
   monitor, an agent or a workflow run. A command's, a monitor's and an
   agent's name is the `description` its call gave it; a name several running
@@ -1349,12 +1358,15 @@ In the advanced mode the main session has three more tools alongside `Read`
 or `Bash`. A subagent has none of them.
 
 - `ScheduleWakeup` brings the agent back later. `delaySeconds` is kept
-  between 60 and 3,600. During a self-paced `/loop` the wake-up starts the
-  loop's next round, and `stop` ends the loop; outside a loop it brings back
-  its `prompt`, and `stop` cancels it. A session has one pending wake-up at a
-  time, and a new one replaces it. When it comes due it starts a turn, or
-  waits for the turn that runs. `reason` and `noop` are shown in the
-  transcript and kept in the session; they change nothing else. The
+  between 60 and 3,600. The wake-up brings back its `prompt`: during a
+  self-paced `/loop` as the loop's next round, and `stop` ends the loop;
+  outside a loop as a turn of its own, and `stop` cancels it. A call without
+  `stop` needs `delaySeconds`, `reason` and `prompt`. A session has one
+  pending wake-up at a time, and a new one replaces it. When it comes due it
+  starts a turn, or waits for the turn that runs. `reason` and `noop` are
+  shown in the transcript and kept in the session; they change nothing else.
+  The terminal folds consecutive wake-ups and rounds marked `noop` into one
+  line with their count, `loop round 5/100 · still waiting · noop ×4`. The
   session remembers its wake-up and its self-paced loop: opened again, a
   wake-up whose time has passed comes at once and a later one at its time,
   and the loop goes on. The daemon keeps a session loaded while its wake-up

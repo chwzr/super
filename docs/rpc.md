@@ -302,7 +302,10 @@ its events is a `custom` message with `customType: "monitor_event"`, queued
 and delivered the way a notice is. Its `details` carry the `task`, the
 `event` (the lines of the event), `omittedLines` (lines left out of a
 long event) and `omittedCharacters` (characters cut from a line longer than
-10,000; both are in the task's output file). Show it as a notice too.
+10,000; both are in the task's output file). Show it as a notice too. What
+the monitor itself says while it runs, that it dropped events or that its
+socket had an error, comes as the same message with `notice: true`; its
+`event` is then one short line to show, such as `3 events dropped`.
 
 A message between agents (`SendMessage`) is a `custom` message with
 `customType: "agent_message"`, queued and delivered the same way. Its
