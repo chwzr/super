@@ -1,0 +1,411 @@
+//! Whether a shell command only reads.
+//!
+//! [`check`] answers one question about a command line before it runs. It
+//! says yes only when it is sure: the line is parsed with a full shell
+//! grammar, a walk over the tree collects every single command and refuses
+//! every shape it cannot follow, and then each command must be on a list:
+//! commands where any argument is fine, commands in an exact form, and
+//! commands with a list of options that only read. One command that does not
+//! pass makes the whole line not read-only.
+//!
+//! The check has no side effects and reads nothing from disk.
+
+use std::collections::HashSet;
+use std::path::Path;
+
+use crate::tools::shell::ShellKind;
+
+/// A pattern that is compiled once, where it is first used.
+macro_rules! regex {
+    ($pattern:expr) => {{
+        static PATTERN: std::sync::LazyLock<regex::Regex> =
+            std::sync::LazyLock::new(|| regex::Regex::new($pattern).expect("the pattern is valid"));
+        &*PATTERN
+    }};
+}
+
+mod command;
+mod options;
+mod record;
+mod rules;
+mod scan;
+mod tables;
+mod tree;
+mod value;
+mod walk;
+mod words;
+
+#[cfg(test)]
+mod corpus;
+
+use record::Analysis;
+use scan::LineScan;
+
+/// The longest line the check reads, counted the way the reference counts
+/// it, in UTF-16 code units. A longer line is not read-only.
+pub(crate) const MAX_LENGTH: usize = 10_000;
+
+/// Names the session sets for every shell it starts. An assignment to one of
+/// them is not read-only, whatever the environment holds.
+pub const SESSION_NAMES: [&str; 11] = [
+    "SHELL",
+    "GIT_EDITOR",
+    "AI_AGENT",
+    "TRACEPARENT",
+    "TMUX",
+    "TMPDIR",
+    "TMPPREFIX",
+    "TEMP",
+    "TMP",
+    "BUN_OPTIONS",
+    "GIT_CONFIG_PARAMETERS",
+];
+
+/// The answer of the check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadOnly {
+    /// Every command of the line only reads.
+    Yes,
+    /// The line may do more than read, or the check could not follow it.
+    No(NotReadOnly),
+}
+
+impl ReadOnly {
+    /// Whether the answer is yes.
+    pub fn is_read_only(&self) -> bool {
+        matches!(self, Self::Yes)
+    }
+
+    fn no(part: Option<String>, commands: usize) -> Self {
+        Self::No(NotReadOnly { part, commands })
+    }
+}
+
+/// What the check knows about a line that is not read-only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotReadOnly {
+    /// The text of the first single command that did not pass. Nothing when
+    /// the line as a whole did not pass or could not be followed.
+    pub part: Option<String>,
+    /// How many single commands the walk collected. Zero when the line
+    /// could not be followed.
+    pub commands: usize,
+}
+
+/// The length of `text` in UTF-16 code units.
+pub(crate) fn length(text: &str) -> usize {
+    text.encode_utf16().count()
+}
+
+/// Whether `command` only reads.
+///
+/// `shell` is the family of the shell that would run the line: the check is
+/// for the POSIX shells and fish, and no line counts as read-only for
+/// another shell. `environment` holds the names of the variables the shell's
+/// environment already has; an assignment to one of them, or to one of
+/// [`SESSION_NAMES`], is not read-only. `home` is the user's home folder,
+/// which the walk puts in for a `$HOME` the scan of the line cannot see.
+pub fn check(
+    command: &str,
+    shell: ShellKind,
+    environment: &HashSet<String>,
+    home: &Path,
+) -> ReadOnly {
+    if !matches!(shell, ShellKind::Posix | ShellKind::Fish) {
+        return ReadOnly::no(None, 0);
+    }
+    if length(command) > MAX_LENGTH {
+        return ReadOnly::no(None, 0);
+    }
+    // A line the parser gives no tree for counts as followed, with no
+    // command in it, and so does not pass.
+    let Some(parsed) = tree::parse(command) else {
+        return ReadOnly::no(None, 0);
+    };
+    let root = parsed.root_node();
+    // The walk reads `home` from the stage on that follows variables.
+    let _ = home;
+    let Ok(analysis) = walk::walk(root, command) else {
+        return ReadOnly::no(None, 0);
+    };
+    let collected = analysis.commands.len();
+    if holds_group(root) || holds_background(root) {
+        return ReadOnly::no(None, collected);
+    }
+    let scanned = scan::line(command);
+    if !line_passes(&analysis, scanned, environment) {
+        return ReadOnly::no(None, collected);
+    }
+    if analysis.commands.is_empty() {
+        return ReadOnly::no(None, 0);
+    }
+    match analysis
+        .commands
+        .iter()
+        .find(|single| !command::passes(single, scanned))
+    {
+        Some(failed) => ReadOnly::no(Some(failed.text.clone()), collected),
+        None => ReadOnly::Yes,
+    }
+}
+
+/// A group in parentheses or in braces anywhere in the line.
+fn holds_group(root: tree_sitter::Node<'_>) -> bool {
+    tree::any_node(root, &|node| {
+        matches!(node.kind(), "subshell" | "compound_statement")
+    })
+}
+
+/// A `&` that sends a statement to the background: a `&` directly under the
+/// line, a list, a pipeline or a statement with redirects, looked for
+/// through nodes of those four types only.
+fn holds_background(node: tree_sitter::Node<'_>) -> bool {
+    if !matches!(
+        node.kind(),
+        "program" | "list" | "pipeline" | "redirected_statement"
+    ) {
+        return false;
+    }
+    tree::children(node)
+        .into_iter()
+        .any(|child| child.kind() == "&" || holds_background(child))
+}
+
+/// The checks on the line as a whole, after the walk: the names the line
+/// assigns on their own, a `$name` anywhere in it, and the flags of the
+/// walk.
+fn line_passes(analysis: &Analysis, scanned: LineScan, environment: &HashSet<String>) -> bool {
+    if analysis.for_word_may_reach_network {
+        return false;
+    }
+    let refused_name = |name: &String| {
+        matches!(name.as_str(), "PWD" | "OLDPWD")
+            || (!command::SETTING_NAMES.contains(&name.as_str())
+                && (environment.contains(name) || SESSION_NAMES.contains(&name.as_str())))
+    };
+    if analysis.bare_assignment_names.iter().any(refused_name) {
+        return false;
+    }
+    if scanned == LineScan::Variable {
+        return false;
+    }
+    !(analysis.uses_assigned_value || analysis.later_loop_passes_differ)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn environment() -> HashSet<String> {
+        ["PATH", "HOME", "QZX_SET"]
+            .into_iter()
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn answer(line: &str) -> ReadOnly {
+        check(
+            line,
+            ShellKind::Posix,
+            &environment(),
+            Path::new("/Users/tester"),
+        )
+    }
+
+    fn read_only(line: &str) -> bool {
+        answer(line).is_read_only()
+    }
+
+    fn analysis(names: &[&str]) -> Analysis {
+        Analysis {
+            bare_assignment_names: names.iter().map(|name| name.to_string()).collect(),
+            ..Analysis::default()
+        }
+    }
+
+    #[test]
+    fn a_line_of_reading_commands_is_read_only() {
+        assert!(read_only("cat a.txt && wc -l b.txt"));
+        assert!(read_only("ls -la | head -3; id"));
+        assert!(!read_only("rm a.txt"));
+        assert!(!read_only("ls && rm a.txt"));
+    }
+
+    #[test]
+    fn the_first_command_that_does_not_pass_is_named() {
+        assert_eq!(
+            answer("ls -la && rm -rf a.txt | cat; touch b"),
+            ReadOnly::No(NotReadOnly {
+                part: Some("rm -rf a.txt".to_string()),
+                commands: 4,
+            })
+        );
+    }
+
+    #[test]
+    fn a_line_that_cannot_be_followed_names_no_part() {
+        assert_eq!(
+            answer("ls 'a"),
+            ReadOnly::No(NotReadOnly {
+                part: None,
+                commands: 0,
+            })
+        );
+        assert_eq!(
+            answer(""),
+            ReadOnly::No(NotReadOnly {
+                part: None,
+                commands: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn a_line_that_is_too_long_is_not_read_only() {
+        let fits = format!("echo {}", "a".repeat(MAX_LENGTH - 5));
+        let long = format!("echo {}", "a".repeat(MAX_LENGTH - 4));
+        assert!(read_only(&fits));
+        assert!(!read_only(&long));
+    }
+
+    #[test]
+    fn a_line_nested_without_end_is_not_read_only_and_does_not_use_up_the_stack() {
+        let lines = [
+            vec!["id"; 2500].join("&&"),
+            format!("{}id", "! ".repeat(4000)),
+            format!("{}id{}", "( ".repeat(2400), " )".repeat(2400)),
+            format!("echo {}id{}", "\"$(".repeat(2400), ")\"".repeat(2400)),
+            format!("echo {}1{}", "$((".repeat(1600), "))".repeat(1600)),
+            "{ ".repeat(4000),
+        ];
+        let checked = std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(move || {
+                lines
+                    .iter()
+                    .map(|line| read_only(line))
+                    .collect::<Vec<bool>>()
+            })
+            .expect("a thread starts")
+            .join()
+            .expect("the check ends without using up the stack");
+        assert_eq!(checked, [false; 6]);
+        // A long line that is not nested is followed: a chain below the
+        // limit, and a pipeline, whose commands all hang on one node.
+        assert!(read_only(&vec!["id"; 200].join(" && ")));
+        assert!(read_only(&vec!["id"; 2500].join("|")));
+    }
+
+    #[test]
+    fn only_the_posix_shells_and_fish_are_checked() {
+        let home = Path::new("/Users/tester");
+        let names = environment();
+        assert!(check("ls", ShellKind::Fish, &names, home).is_read_only());
+        for shell in [
+            ShellKind::Pwsh,
+            ShellKind::PowerShell,
+            ShellKind::Cmd,
+            ShellKind::Other,
+        ] {
+            assert!(!check("ls", shell, &names, home).is_read_only());
+        }
+    }
+
+    #[test]
+    fn a_group_is_not_read_only() {
+        let group = |line: &str| {
+            let tree = tree::parse(line).expect("the line parses");
+            holds_group(tree.root_node())
+        };
+        assert!(group("(ls)"));
+        assert!(group("{ ls; }"));
+        assert!(group("ls && (cd sub; ls)"));
+        assert!(!group("ls && cd sub"));
+        assert!(!read_only("(ls)"));
+    }
+
+    #[test]
+    fn a_statement_in_the_background_is_not_read_only() {
+        let background = |line: &str| {
+            let tree = tree::parse(line).expect("the line parses");
+            holds_background(tree.root_node())
+        };
+        assert!(background("ls &"));
+        assert!(background("ls & id"));
+        assert!(background("ls && id &"));
+        assert!(!background("ls && id"));
+        assert!(!background("ls 2>&1"));
+        assert_eq!(
+            answer("ls & id"),
+            ReadOnly::No(NotReadOnly {
+                part: None,
+                commands: 2,
+            })
+        );
+    }
+
+    #[test]
+    fn a_variable_anywhere_in_the_line_is_not_read_only() {
+        assert!(line_passes(&analysis(&[]), LineScan::Plain, &environment()));
+        assert!(line_passes(
+            &analysis(&[]),
+            LineScan::Pattern,
+            &environment()
+        ));
+        assert!(!line_passes(
+            &analysis(&[]),
+            LineScan::Variable,
+            &environment()
+        ));
+        assert!(read_only("echo '$HOME'"));
+        assert!(!read_only("echo \"$HOME\""));
+    }
+
+    #[test]
+    fn an_assignment_to_a_name_of_the_environment_is_not_read_only() {
+        let passes =
+            |names: &[&str]| line_passes(&analysis(names), LineScan::Plain, &environment());
+        assert!(passes(&["QZX"]));
+        assert!(!passes(&["QZX_SET"]));
+        assert!(!passes(&["QZX", "PATH"]));
+    }
+
+    #[test]
+    fn an_assignment_to_a_name_the_session_sets_is_not_read_only() {
+        let passes =
+            |names: &[&str]| line_passes(&analysis(names), LineScan::Plain, &environment());
+        assert!(!passes(&["GIT_EDITOR"]));
+        assert!(!passes(&["TMPDIR"]));
+    }
+
+    #[test]
+    fn an_assignment_to_the_folder_names_is_never_read_only() {
+        let nothing = HashSet::new();
+        let passes = |name: &str| line_passes(&analysis(&[name]), LineScan::Plain, &nothing);
+        assert!(!passes("PWD"));
+        assert!(!passes("OLDPWD"));
+        assert!(passes("QZX"));
+    }
+
+    #[test]
+    fn an_allowed_setting_name_may_be_assigned_whatever_the_environment_holds() {
+        let names: HashSet<String> = ["TERM", "LANG"].into_iter().map(str::to_string).collect();
+        let passes = |name: &str| line_passes(&analysis(&[name]), LineScan::Plain, &names);
+        assert!(passes("TERM"));
+        assert!(passes("LANG"));
+    }
+
+    #[test]
+    fn the_flags_of_the_walk_fail_the_line() {
+        let names = environment();
+        let mut uses = analysis(&[]);
+        uses.uses_assigned_value = true;
+        assert!(!line_passes(&uses, LineScan::Plain, &names));
+        let mut loops = analysis(&[]);
+        loops.later_loop_passes_differ = true;
+        assert!(!line_passes(&loops, LineScan::Plain, &names));
+        let mut network = analysis(&[]);
+        network.for_word_may_reach_network = true;
+        assert!(!line_passes(&network, LineScan::Plain, &names));
+    }
+}
