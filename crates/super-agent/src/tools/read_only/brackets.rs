@@ -17,6 +17,12 @@ const EXPRESSIONS: [&str; 4] = [
     "parenthesized_expression",
 ];
 
+/// The characters that end a word for the shell, start an expansion or a
+/// quote, or are read as a pattern of their own.
+const MEANS_SOMETHING_TO_THE_SHELL: [char; 18] = [
+    ' ', '\t', '\n', '|', '&', ';', '<', '>', '(', ')', '$', '`', '\\', '\'', '"', '{', '}', '#',
+];
+
 impl Walk<'_> {
     /// A test in brackets.
     pub(crate) fn test(&mut self, node: Node<'_>, variables: &Variables) -> Result<(), Refused> {
@@ -131,9 +137,21 @@ impl Walk<'_> {
                     self.test_operand(*part, argv, double, variables)?;
                 }
             }
+            // Between single brackets the shell reads these as its own:
+            // a redirect, the end of the command, a group. The grammar
+            // takes them as operators of the test, so `[ a > b ]` would
+            // pass as a comparison while the shell writes the file `b`,
+            // and `[ a || b ]` while the shell runs `b`.
+            "(" | ")" | "&&" | "||" | "<" | ">" if !double => return Err(Refused),
             "test_operator" | "!" | "(" | ")" | "&&" | "||" | "==" | "=" | "!=" | "<" | ">"
             | "=~" => argv.push(text.to_string()),
             kind @ ("regex" | "extglob_pattern") => {
+                // Between single brackets the shell reads the right side
+                // of a comparison like any other word, so a `|`, a `;` or
+                // a `>` in it ends the test where the grammar goes on.
+                if !double && text.contains(MEANS_SOMETHING_TO_THE_SHELL) {
+                    return Err(Refused);
+                }
                 if !pattern_passes(text, kind == "regex") {
                     return Err(Refused);
                 }
@@ -346,6 +364,29 @@ mod tests {
         // In single brackets only a `]]` with a joiner after it.
         assert!(walked("[ -n \"]]\" ]").is_ok());
         assert_eq!(walked("[ -n \"]] ; id\" ]"), Err(Refused));
+    }
+
+    #[test]
+    fn what_the_shell_reads_as_its_own_between_single_brackets_is_refused() {
+        assert!(walked("[[ a > b ]]").is_ok());
+        assert!(walked("[[ a || b ]]").is_ok());
+        assert!(walked("[[ ( a ) && b ]]").is_ok());
+        // The shell writes the file `b`, and runs `b`.
+        assert_eq!(walked("[ a > b ]"), Err(Refused));
+        assert_eq!(walked("[ a < b ]"), Err(Refused));
+        assert_eq!(walked("[ a || b ]"), Err(Refused));
+        assert_eq!(walked("[ a && b ]"), Err(Refused));
+        assert_eq!(walked("[ ( a ) ]"), Err(Refused));
+        assert_eq!(walked("[ a | b ]"), Err(Refused));
+        assert_eq!(walked("[ a 2> b ]"), Err(Refused));
+        assert!(walked("[ a = b -o ! -f c ]").is_ok());
+        // The right side of a comparison is a word like any other there.
+        assert!(walked("[ a == b* ]").is_ok());
+        assert!(walked("[[ a =~ b|c ]]").is_ok());
+        assert_eq!(walked("[ a =~ b|c ]"), Err(Refused));
+        assert_eq!(walked("[ a =~ b;c ]"), Err(Refused));
+        assert_eq!(walked("[ a =~ b>c ]"), Err(Refused));
+        assert_eq!(walked("[ a =~ (b) ]"), Err(Refused));
     }
 
     #[test]
