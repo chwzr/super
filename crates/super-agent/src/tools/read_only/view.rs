@@ -49,8 +49,11 @@ fn each(node: Node<'_>, source: &str, in_arithmetic: bool) -> Result<(), Refused
     let first = parts.first().map(|part| part.kind());
     match node.kind() {
         "process_substitution" | "command_substitution" if first != Some("`") => {
+            // Inside quoted text the grammar lets a nested command begin
+            // at the blanks in front of it.
             let view = of(node, source, true);
-            if in_arithmetic || !closes_at_its_end(&view) {
+            let view = view.trim_start();
+            if in_arithmetic || !closes_at_its_end(view) {
                 return Err(Refused);
             }
             let inside = view
@@ -127,15 +130,17 @@ fn put_children(node: Node<'_>, source: &str, nested: bool, view: &mut String) {
     for part in parts {
         view.push_str(source.get(end..part.start_byte()).unwrap_or_default());
         end = end.max(part.end_byte());
-        let text = tree::text(part, source);
+        // Inside quoted text the grammar lets a `$name` and a nested
+        // command begin at the blanks in front of them.
+        let written = tree::text(part, source);
+        let text = written.trim_start();
+        let blanks = &written[..written.len() - text.len()];
         match part.kind() {
             "raw_string" => view.push_str("''"),
             "string" => view.push_str("\"\""),
             "ansi_c_string" => view.push_str("$''"),
             "simple_expansion" => {
-                // Inside quoted text the grammar lets a `$name` begin at
-                // the blanks in front of it.
-                view.push_str(&text[..text.len() - text.trim_start().len()]);
+                view.push_str(blanks);
                 view.push_str("$x");
             }
             "comment" => view.push_str(" #"),
@@ -145,11 +150,15 @@ fn put_children(node: Node<'_>, source: &str, nested: bool, view: &mut String) {
                 view.push(CLEAN_HERE_DOCUMENT);
             }
             "command_substitution" if text.starts_with("$(") => {
+                view.push_str(blanks);
                 view.push_str("$(");
                 view.push(NESTED);
                 view.push(')');
             }
-            "command_substitution" => view.push_str("``"),
+            "command_substitution" => {
+                view.push_str(blanks);
+                view.push_str("``");
+            }
             "process_substitution" => {
                 view.extend(text.chars().next());
                 view.push('(');
@@ -157,6 +166,7 @@ fn put_children(node: Node<'_>, source: &str, nested: bool, view: &mut String) {
                 view.push(')');
             }
             "arithmetic_expansion" if text.starts_with("$((") => {
+                view.push_str(blanks);
                 view.push_str("$((");
                 view.push(NESTED);
                 view.push_str("))");
@@ -494,6 +504,9 @@ mod tests {
         assert_eq!(checked("echo \"ab$(echo case)\""), Err(Refused));
         assert_eq!(checked("echo \"ab$(cat <<'E F'\nx\nE F\n)\""), Err(Refused));
         assert_eq!(checked("echo \"ab$(echo $ )\""), Err(Refused));
+        // A nested command the grammar lets begin at a blank.
+        assert_eq!(checked("echo \"ab$((1+2)) $(ls)\""), Ok(()));
+        assert_eq!(checked("echo \"ab$((1+2)) $(case)\""), Err(Refused));
         // The same in a command used as a file.
         assert_eq!(checked("cat <(ls)"), Ok(()));
         assert_eq!(checked("cat <(ls # all\n)"), Err(Refused));
