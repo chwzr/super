@@ -164,19 +164,14 @@ pub fn monitored_event(message: &AgentMessage) -> Option<(TaskInfo, String)> {
     }
 }
 
-/// Who sent a message of an agent, its summary when it has one, and the
-/// message, from the message's `details`: what clients show in place of its
-/// text.
-pub fn sent_message(message: &AgentMessage) -> Option<(String, Option<String>, String)> {
+/// Who sent a message of an agent and the message, from the message's
+/// `details`: what clients show in place of its text.
+pub fn sent_message(message: &AgentMessage) -> Option<(String, String)> {
     match message {
         AgentMessage::Custom(custom) if custom.custom_type == AGENT_MESSAGE => {
             let details = custom.details.as_ref()?;
             Some((
                 details.get("from")?.as_str()?.to_string(),
-                details
-                    .get("summary")
-                    .and_then(|summary| summary.as_str())
-                    .map(str::to_string),
                 details.get("message")?.as_str()?.to_string(),
             ))
         }
@@ -276,20 +271,18 @@ fn monitor_message(block: Block, details: serde_json::Value) -> AgentMessage {
 }
 
 /// A message `from` one agent `to` another: the `Notification.agent_message`
-/// placeholder, a line break and an `<agent-message>` block with `<from>`,
-/// `<summary>` when there is one, and `<message>`, every value escaped.
-/// `from` is `main` for a message from the session that started the
-/// receiving agent, else the sending agent's id. Its details carry the same
-/// for clients.
-pub fn agent_message(from: &str, to: &str, summary: Option<&str>, message: &str) -> AgentMessage {
+/// placeholder, a line break and an `<agent-message>` block with `<from>`
+/// and `<message>`, both escaped. `from` is `main` for a message from the
+/// session that started the receiving agent, else the sending agent's id.
+/// Its details carry `from`, `to` and the message for clients. The summary
+/// a `SendMessage` call may give stays with the sender: the receiver gets
+/// the message only.
+pub fn agent_message(from: &str, to: &str, message: &str) -> AgentMessage {
     let mut block = String::from("<agent-message>\n");
     let mut element = |name: &str, value: &str| {
         block.push_str(&format!("<{name}>{}</{name}>\n", escape(value)));
     };
     element("from", from);
-    if let Some(summary) = summary {
-        element("summary", summary);
-    }
     element("message", message);
     block.push_str("</agent-message>");
     let text = format!(
@@ -300,7 +293,7 @@ pub fn agent_message(from: &str, to: &str, summary: Option<&str>, message: &str)
         custom_type: AGENT_MESSAGE.into(),
         content: UserContent::Text(text),
         display: true,
-        details: Some(json!({"from": from, "to": to, "summary": summary, "message": message})),
+        details: Some(json!({"from": from, "to": to, "message": message})),
         timestamp: super_ai::now_ms(),
     })
 }
@@ -540,27 +533,29 @@ mod tests {
 
     #[test]
     fn a_message_of_an_agent_is_its_header_placeholder_and_the_block() {
-        let message = agent_message("a12345678", "main", Some("found it"), "line <1>\nline 2");
+        let message = agent_message("a12345678", "main", "line <1>\nline 2");
         assert_eq!(
             text(&message),
             format!(
-                "{}\n<agent-message>\n<from>a12345678</from>\n<summary>found it</summary>\n<message>line &lt;1&gt;\nline 2</message>\n</agent-message>",
+                "{}\n<agent-message>\n<from>a12345678</from>\n<message>line &lt;1&gt;\nline 2</message>\n</agent-message>",
                 super_agent::placeholder::prompt_todo("Notification.agent_message")
             )
         );
         assert_eq!(
             sent_message(&message),
-            Some((
-                "a12345678".to_string(),
-                Some("found it".to_string()),
-                "line <1>\nline 2".to_string()
-            ))
+            Some(("a12345678".to_string(), "line <1>\nline 2".to_string()))
+        );
+        // The details name who it is from, whom it is for, and the message.
+        let AgentMessage::Custom(custom) = &message else {
+            unreachable!()
+        };
+        assert_eq!(
+            custom.details,
+            Some(json!({"from": "a12345678", "to": "main", "message": "line <1>\nline 2"}))
         );
         assert!(!is_task_notification(&message));
         let converted = super_agent::convert_to_llm(std::slice::from_ref(&message));
         assert!(matches!(converted.as_slice(), [super_ai::Message::User(_)]));
-        // Without a summary the element is left out.
-        assert!(!text(&agent_message("main", "a1", None, "go on")).contains("<summary>"));
     }
 
     #[test]

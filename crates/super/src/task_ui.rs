@@ -176,11 +176,9 @@ pub(crate) fn event_line(task: &TaskInfo, event: &str) -> String {
 }
 
 /// The transcript line for a message an agent sent with `SendMessage`: who
-/// sent it, and its summary or else its first line.
-pub(crate) fn message_line(from: &str, summary: Option<&str>, message: &str) -> String {
-    let text = summary.unwrap_or_else(|| message.lines().next().unwrap_or_default());
-    let text: String = text.chars().take(100).collect();
-    format!("message from {from} · {text}")
+/// sent it, and its first line.
+pub(crate) fn message_line(from: &str, message: &str) -> String {
+    format!("message from {from} · {}", first_line(message))
 }
 
 /// The first line of `text`, at most 100 characters.
@@ -260,8 +258,8 @@ pub(crate) fn background_line(message: &super_agent::AgentMessage) -> Option<Str
     if let Some(task) = super_coding::notifications::notified_task(message) {
         return Some(notice_line(&task));
     }
-    if let Some((from, summary, text)) = super_coding::notifications::sent_message(message) {
-        return Some(message_line(&from, summary.as_deref(), &text));
+    if let Some((from, text)) = super_coding::notifications::sent_message(message) {
+        return Some(message_line(&from, &text));
     }
     if let Some((line, noop)) = tick(message) {
         return Some(if noop { noop_line(&line, 1) } else { line });
@@ -486,16 +484,10 @@ mod tests {
         );
         assert!(background_line(&super_agent::AgentMessage::user("hi")).is_none());
 
-        let sent = super_coding::agent_message("a1234abcd", "main", None, "found it\nin line 4");
+        let sent = super_coding::agent_message("a1234abcd", "main", "found it\nin line 4");
         assert_eq!(
             background_line(&sent).unwrap(),
             "message from a1234abcd · found it"
-        );
-        let summarized =
-            super_coding::agent_message("a1234abcd", "main", Some("progress"), "long text");
-        assert_eq!(
-            background_line(&summarized).unwrap(),
-            "message from a1234abcd · progress"
         );
     }
 

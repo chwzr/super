@@ -31,6 +31,10 @@ pub const MAIN: &str = "main";
 /// How many agents one page of `ListAgents` holds.
 pub const PAGE_SIZE: usize = 50;
 
+/// How many characters of the summary of a `SendMessage` call are kept; a
+/// longer one is cut to them.
+pub const SUMMARY_LENGTH: usize = 200;
+
 /// `Agent`, `SendMessage` and `ListAgents`, bound to `session`.
 pub(crate) fn agent_tools(session: Weak<AgentSession>) -> Vec<super_agent::DynTool> {
     vec![
@@ -335,7 +339,7 @@ impl AgentTool for SendMessageTool {
                     {"pattern": "^[\\s\\S]{0,300}$"},
                 ],
             })),
-            "summary": p("summary", json!({"type": "string", "maxLength": 200})),
+            "summary": p("summary", json!({"type": "string"})),
             "message": p("message", json!({"type": "string", "default": ""})),
         });
         if agent_teams {
@@ -375,11 +379,15 @@ impl AgentTool for SendMessageTool {
         if args.message.trim().is_empty() {
             anyhow::bail!("message is empty; give the text to send.");
         }
-        let summary = args
+        // The summary is for whoever watches the sender: it stays in this
+        // call's details and is not handed to the receiver. A long one is
+        // cut, not refused.
+        let summary: Option<String> = args
             .summary
             .as_deref()
             .map(str::trim)
-            .filter(|summary| !summary.is_empty());
+            .filter(|summary| !summary.is_empty())
+            .map(|summary| summary.chars().take(SUMMARY_LENGTH).collect());
         let session = session_of(&self.session)?;
 
         if to == MAIN {
@@ -389,13 +397,10 @@ impl AgentTool for SendMessageTool {
             let parent = link.parent.upgrade().context(
                 "The session that started this agent has ended, so the message cannot reach it.",
             )?;
-            parent.queue_entry(
-                agent_message(&link.id, MAIN, summary, &args.message),
-                Priority::Next,
-            );
+            parent.queue_entry(agent_message(&link.id, MAIN, &args.message), Priority::Next);
             return Ok(ToolResult {
                 content: vec![ContentBlock::text("Sent to main.")],
-                details: json!({"to": MAIN, "from": link.id}),
+                details: with_summary(json!({"to": MAIN, "from": link.id}), summary),
                 ..Default::default()
             });
         }
@@ -403,31 +408,43 @@ impl AgentTool for SendMessageTool {
         let registry = session
             .agent_registry()
             .context("This agent can send messages to main only.")?;
-        let (text, agent, resumed) =
-            match registry.send(to, summary, &args.message, tool_call_id)? {
-                Delivery::Queued(agent) => (
-                    format!(
-                        "Agent {} runs; the message reaches it at its next step.",
-                        agent.id
-                    ),
-                    agent,
-                    false,
+        let (text, agent, resumed) = match registry.send(to, &args.message, tool_call_id)? {
+            Delivery::Queued(agent) => (
+                format!(
+                    "Agent {} runs; the message reaches it at its next step.",
+                    agent.id
                 ),
-                Delivery::Resumed(agent) => (
-                    format!(
-                        "Agent {} had ended; the message resumes it in the background.",
-                        agent.id
-                    ),
-                    agent,
-                    true,
+                agent,
+                false,
+            ),
+            Delivery::Resumed(agent) => (
+                format!(
+                    "Agent {} had ended; the message resumes it in the background.",
+                    agent.id
                 ),
-            };
+                agent,
+                true,
+            ),
+        };
         Ok(ToolResult {
             content: vec![ContentBlock::text(text)],
-            details: json!({"to": agent.id, "agent": agent, "resumed": resumed}),
+            details: with_summary(
+                json!({"to": agent.id, "agent": agent, "resumed": resumed}),
+                summary,
+            ),
             ..Default::default()
         })
     }
+}
+
+/// `details` of a `SendMessage` result with the call's `summary`, when it
+/// gave one: where clients find it, since the message that is delivered
+/// does not carry it.
+fn with_summary(mut details: Value, summary: Option<String>) -> Value {
+    if let Some(summary) = summary {
+        details["summary"] = Value::String(summary);
+    }
+    details
 }
 
 pub struct ListAgentsTool {

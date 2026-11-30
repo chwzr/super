@@ -808,7 +808,6 @@ impl AgentRegistry {
     pub(crate) fn send(
         self: &Arc<Self>,
         to: &str,
-        summary: Option<&str>,
         message: &str,
         tool_use_id: &str,
     ) -> anyhow::Result<Delivery> {
@@ -819,7 +818,7 @@ impl AgentRegistry {
         // A workflow's or a job's child runs as its workflow or job says.
         let record = self.resolve(to, |record| record.origin.is_agent_call())?;
         let _starting = self.starting.lock().unwrap();
-        let note = agent_message("main", &record.id, summary, message);
+        let note = agent_message("main", &record.id, message);
         if record.is_running() {
             if !record.info(Some(&owner)).status.is_running() {
                 anyhow::bail!(

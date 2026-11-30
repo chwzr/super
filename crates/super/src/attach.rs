@@ -1239,7 +1239,7 @@ mod tests {
             background_text(&wire(&round)).unwrap(),
             "loop round 2/100 · tidy the docs"
         );
-        let message = super_coding::agent_message("a1234abcd", "main", None, "found it");
+        let message = super_coding::agent_message("a1234abcd", "main", "found it");
         assert_eq!(
             background_text(&wire(&message)).unwrap(),
             "message from a1234abcd · found it"

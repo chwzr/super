@@ -297,8 +297,7 @@
         ]
       },
       "summary": {
-        "type": "string",
-        "maxLength": 200
+        "type": "string"
       },
       "message": {
         "default": "",

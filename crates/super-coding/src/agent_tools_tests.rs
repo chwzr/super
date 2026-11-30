@@ -1220,18 +1220,22 @@ async fn a_message_to_a_running_agent_arrives_at_its_next_step() {
         sent.output_text(),
         format!("Agent {id} runs; the message reaches it at its next step.")
     );
+    // The summary stays with the sender, in the call's details.
+    assert_eq!(sent.details["summary"], "a hint");
     fixture.gate.notify_one();
     let seen = fixture.seen.clone();
     eventually("the agent asks again", || seen.count("child task") == 2).await;
     let second = &fixture.seen.of("child task")[1];
+    // The agent gets the message without the summary.
     let delivered = user_text(second.context.messages.last().unwrap()).unwrap();
     assert_eq!(
         delivered,
         format!(
-            "{}\n<agent-message>\n<from>main</from>\n<summary>a hint</summary>\n<message>use the cache</message>\n</agent-message>",
+            "{}\n<agent-message>\n<from>main</from>\n<message>use the cache</message>\n</agent-message>",
             prompt_todo("Notification.agent_message")
         )
     );
+    assert!(!delivered.contains("a hint"));
     let session = fixture.session.clone();
     eventually("the agent ended", || {
         session.tasks()[0].status == TaskStatus::Completed
@@ -1372,7 +1376,7 @@ async fn an_agent_writes_to_main_through_the_queue_of_its_parent() {
     );
     assert_eq!(
         sent_message(&messages[0]),
-        Some((id.clone(), Some("progress".into()), "half done".into()))
+        Some((id.clone(), "half done".into()))
     );
     assert!(notice_text(&messages[1]).is_some());
     let child = &fixture.seen.of("child task")[1];
@@ -2009,7 +2013,9 @@ fn assert_fixed_schema_parts(tools: &[DynTool]) {
         json!(["worktree", "remote"])
     );
     let send = tools[1].parameters();
-    assert_eq!(send["properties"]["summary"]["maxLength"], 200);
+    // A long summary is cut, not refused: the schema names no limit.
+    assert_eq!(send["properties"]["summary"]["type"], "string");
+    assert!(send["properties"]["summary"].get("maxLength").is_none());
     assert_eq!(send["properties"]["message"]["default"], "");
     assert_eq!(
         send["properties"]["to"]["allOf"].as_array().unwrap().len(),
@@ -2565,6 +2571,76 @@ async fn an_agent_that_names_no_model_runs_on_the_subagent_model_of_the_settings
         .await,
         other.id
     );
+}
+
+/// A summary longer than 200 characters is cut to 200 and the message is
+/// sent; the summary is kept for clients and does not reach the receiver.
+#[tokio::test]
+async fn a_long_summary_is_cut_and_stays_with_the_sender() {
+    use crate::agents::tools::SUMMARY_LENGTH;
+    assert_eq!(SUMMARY_LENGTH, 200);
+    let call = |summary: &str| {
+        tool_call(
+            "s1",
+            "SendMessage",
+            json!({"to": "main", "summary": summary, "message": "half done"}),
+        )
+    };
+    let long = "é".repeat(SUMMARY_LENGTH + 50);
+    let fixture = fixture(vec![(
+        "child task",
+        vec![
+            Some(call(&long)),
+            Some(text("report")),
+            Some(text("more done")),
+        ],
+    )])
+    .quiet();
+    fixture
+        .registry()
+        .start(
+            request("Work", "child task", false),
+            "call_1",
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    // The call went through the check of its arguments and was not refused.
+    let child = &fixture.seen.of("child task")[1];
+    let result = last_tool_result(&child.context);
+    assert!(!result.is_error, "{:?}", texts(&result));
+    assert_eq!(texts(&result), ["Sent to main."]);
+    assert_eq!(
+        result.details.as_ref().unwrap()["summary"],
+        "é".repeat(SUMMARY_LENGTH)
+    );
+    // The main session got the message, and nothing of the summary.
+    let messages = fixture.session.take_queued_for_test();
+    assert_eq!(messages.len(), 1, "{messages:#?}");
+    let AgentMessage::Custom(custom) = &messages[0] else {
+        panic!("a message of an agent");
+    };
+    assert!(!custom.content.as_text().contains('é'));
+    let details = custom.details.as_ref().unwrap();
+    assert_eq!(details["message"], "half done");
+    assert!(details.get("summary").is_none());
+    // A call without a summary has none in its details.
+    let plain = fixture
+        .tool("SendMessage")
+        .execute(
+            "call",
+            json!({"to": fixture.registry().list()[0].id, "summary": " ", "message": "more"}),
+            CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert!(plain.details.get("summary").is_none());
+    let session = fixture.session.clone();
+    eventually("the resumed run ends", || {
+        session.tasks().iter().all(|task| !task.status.is_running())
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -3150,7 +3226,7 @@ async fn a_message_that_reaches_an_agent_after_its_last_turn_belongs_to_its_run(
     *registry.before_close.lock().unwrap() = Some(Box::new(move || {
         let registry = weak.upgrade().unwrap();
         assert!(matches!(
-            registry.send(&to, None, "one more thing", "call_2"),
+            registry.send(&to, "one more thing", "call_2"),
             Ok(crate::agents::registry::Delivery::Queued(_))
         ));
     }));
