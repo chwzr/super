@@ -252,7 +252,7 @@ fn build_request(
     goals.reverse();
     let state = json!({
         "goal": goals,
-        "messages": messages.iter().map(state_message).collect::<Vec<_>>(),
+        "messages": messages.iter().filter_map(state_message).collect::<Vec<_>>(),
     });
     let mut questions = BTreeMap::new();
     for (index, interaction) in interactions.iter().enumerate() {
@@ -439,8 +439,12 @@ fn build_reasoning_request(
     }
 }
 
-fn state_message(message: &AgentMessage) -> Value {
-    match message {
+/// A message as the state shows it. What the session says itself in system
+/// messages, such as its lists, is no part of what was asked and done and
+/// is left out.
+fn state_message(message: &AgentMessage) -> Option<Value> {
+    Some(match message {
+        AgentMessage::System(_) => return None,
         AgentMessage::User(user) => json!({"role": "user", "text": user.content.as_text()}),
         AgentMessage::Assistant(assistant) => json!({
             "role": "assistant",
@@ -461,7 +465,6 @@ fn state_message(message: &AgentMessage) -> Value {
             "characters": text_chars(&result.content),
             "content": "omitted"
         }),
-        AgentMessage::System(system) => json!({"role": "system", "text": system.content}),
         AgentMessage::BashExecution(bash) => json!({
             "role": "bash", "command": bash.command, "outputCharacters": bash.output.chars().count(),
             "exitCode": bash.exit_code, "cancelled": bash.cancelled
@@ -475,7 +478,7 @@ fn state_message(message: &AgentMessage) -> Value {
         AgentMessage::CompactionSummary(summary) => {
             json!({"role": "compaction_summary", "text": summary.summary})
         }
-    }
+    })
 }
 
 fn parse_response(body: &str, count: usize) -> anyhow::Result<(Vec<Decision>, JevUsage)> {
@@ -790,6 +793,7 @@ mod tests {
     fn request_contains_inputs_but_omits_result_bodies() {
         let messages = vec![
             AgentMessage::user("fix it"),
+            AgentMessage::system("session_lists", "the session's own lists"),
             assistant(&[("old", "Read")], None),
             result("old", "secret result body"),
         ];
@@ -800,6 +804,8 @@ mod tests {
         assert_eq!(value["questions"].as_object().unwrap().len(), 2);
         assert!(text.contains("old.rs"));
         assert!(!text.contains("secret result body"));
+        // What the session says itself is no part of the state.
+        assert!(!text.contains("the session's own lists"));
     }
 
     #[test]
