@@ -218,6 +218,84 @@ mod tests {
         }
     }
 
+    /// The script in the description of the `Workflow` tool: its lines from
+    /// `export const meta` on, which are indented by two spaces there. `None`
+    /// when the description holds no script.
+    fn description_example() -> Option<String> {
+        let description = super_agent::placeholder::tool_description("Workflow");
+        let start = description.find("  export const meta")?;
+        Some(
+            description[start..]
+                .lines()
+                .take_while(|line| line.starts_with("  "))
+                .map(|line| format!("{}\n", &line[2..]))
+                .collect(),
+        )
+    }
+
+    /// Answers a review with three findings named after the call's label,
+    /// and a verification by its finding's title: one is real, one is not,
+    /// and the agent of the third fails.
+    struct ReviewAgents;
+
+    #[async_trait::async_trait]
+    impl super_workflow::AgentRunner for ReviewAgents {
+        async fn run_agent(
+            &self,
+            request: super_workflow::AgentRequest,
+            _cancel: tokio_util::sync::CancellationToken,
+        ) -> super_workflow::AgentOutcome {
+            use super_workflow::AgentOutcome;
+            let label = request.label.unwrap_or_default();
+            if request.phase == "Review" {
+                return AgentOutcome::Done(serde_json::json!({"findings": [
+                    {"title": format!("{label} is real"), "file": "a.rs"},
+                    {"title": format!("{label} is none"), "file": "b.rs"},
+                    {"title": format!("{label} fails"), "file": "c.rs"},
+                ]}));
+            }
+            if request.prompt.ends_with("fails") {
+                return AgentOutcome::Failed("the agent failed".into());
+            }
+            AgentOutcome::Done(serde_json::json!({"isReal": request.prompt.ends_with("is real")}))
+        }
+    }
+
+    /// The example the tool's description shows is a script the model
+    /// copies, so it has to parse and run as it stands. It leaves its two
+    /// schemas open; the test defines them.
+    #[tokio::test]
+    async fn the_example_in_the_tools_description_parses_and_runs() {
+        let Some(example) = description_example() else {
+            return;
+        };
+        let source = format!(
+            "const FINDINGS_SCHEMA = {{type: 'object', required: ['findings']}}\n\
+             const VERDICT_SCHEMA = {{type: 'object', required: ['isReal']}}\n\
+             {example}"
+        );
+        let script = super_workflow::Script::parse(&source)
+            .unwrap_or_else(|error| panic!("the example must parse: {error}\n{example}"));
+        let workflow = super_workflow::Workflow::new(
+            script,
+            serde_json::Value::Null,
+            "/repo".into(),
+            std::sync::Arc::new(ReviewAgents),
+            super_workflow::Limits::default(),
+        );
+        let result = workflow
+            .run()
+            .await
+            .unwrap_or_else(|error| panic!("the example must run: {error}\n{example}"));
+        assert_eq!(
+            result,
+            serde_json::json!({"confirmed": [
+                {"title": "review:bugs is real", "file": "a.rs", "verdict": {"isReal": true}},
+                {"title": "review:perf is real", "file": "a.rs", "verdict": {"isReal": true}},
+            ]})
+        );
+    }
+
     #[test]
     fn the_fan_out_example_declares_the_phases_it_uses() {
         let script = super_workflow::Script::parse(FAN_OUT_EXAMPLE).unwrap();

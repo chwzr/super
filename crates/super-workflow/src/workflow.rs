@@ -480,6 +480,215 @@ mod tests {
         assert!(error.message.contains("deep"));
     }
 
+    // ----- nesting ----------------------------------------------------------
+
+    /// Answers a call that asks for structured data with two findings, and
+    /// every other call with text.
+    #[derive(Default)]
+    struct ReviewRunner {
+        prompts: Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl AgentRunner for ReviewRunner {
+        async fn run_agent(
+            &self,
+            request: AgentRequest,
+            _cancel: CancellationToken,
+        ) -> AgentOutcome {
+            self.prompts.lock().unwrap().push(request.prompt.clone());
+            if request.schema.is_some() {
+                AgentOutcome::Done(serde_json::json!({"findings": [
+                    {"title": format!("{} one", request.prompt)},
+                    {"title": format!("{} two", request.prompt)},
+                ]}))
+            } else {
+                AgentOutcome::Done(Json::String(format!("checked {}", request.prompt)))
+            }
+        }
+    }
+
+    /// The shape a review workflow is first written in: an agent call inside
+    /// two functions inside `map`, `parallel` and a stage of `pipeline`.
+    #[tokio::test]
+    async fn an_agent_call_inside_two_functions_inside_map_parallel_and_a_pipeline_stage_runs() {
+        let source = script(
+            "const results = await pipeline(\n\
+             \x20 ['bugs', 'perf'],\n\
+             \x20 d => agent(`review ${d}`, {label: `review:${d}`, phase: 'Review', schema: {type: 'object'}}),\n\
+             \x20 review => parallel(review.findings.map(f => () =>\n\
+             \x20   agent(`verify ${f.title}`, {label: `verify:${f.title}`, phase: 'Verify'})\n\
+             \x20 ))\n\
+             )\n\
+             return results.flat()",
+        );
+        let runner = Arc::new(ReviewRunner::default());
+        let workflow = Workflow::new(
+            Script::parse(&source).expect("the shape parses"),
+            Json::Null,
+            "/repo".into(),
+            runner.clone(),
+            Limits::default(),
+        );
+        assert_eq!(
+            workflow.run().await.unwrap(),
+            serde_json::json!([
+                "checked verify review bugs one",
+                "checked verify review bugs two",
+                "checked verify review perf one",
+                "checked verify review perf two",
+            ])
+        );
+        assert_eq!(runner.prompts.lock().unwrap().len(), 6);
+    }
+
+    /// The stack of a thread a workflow is parsed and run on: the worker
+    /// threads of the runtime the binary builds have tokio's default, 2 MiB.
+    const WORKFLOW_THREAD_STACK: usize = 2 * 1024 * 1024;
+
+    /// Parse `source` and run it, on a thread with the stack a workflow has.
+    fn parse_and_run_on_a_workflow_thread(source: String) -> Result<Json, String> {
+        std::thread::Builder::new()
+            .stack_size(WORKFLOW_THREAD_STACK)
+            .spawn(move || {
+                let script = Script::parse(&source).map_err(|error| error.message)?;
+                let workflow = Workflow::new(
+                    script,
+                    Json::Null,
+                    "/repo".into(),
+                    FakeRunner::shared(),
+                    Limits::default(),
+                );
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("a runtime")
+                    .block_on(workflow.run())
+                    .map_err(|error| error.message)
+            })
+            .expect("a thread")
+            .join()
+            .expect("the thread ends without a panic")
+    }
+
+    /// One way to nest: a script nested `levels` deep in it, and what the
+    /// script returns.
+    type Nesting = fn(usize) -> (String, Json);
+
+    /// `open` and `close` around `inner`, `levels` times.
+    fn wrapped(levels: usize, open: &str, inner: &str, close: &str) -> String {
+        format!("{}{inner}{}", open.repeat(levels), close.repeat(levels))
+    }
+
+    fn groups(levels: usize) -> (String, Json) {
+        (
+            format!("return {}", wrapped(levels, "(", "1", ")")),
+            serde_json::json!(1),
+        )
+    }
+
+    fn arrays(levels: usize) -> (String, Json) {
+        let mut value = serde_json::json!(1);
+        for _ in 0..levels {
+            value = serde_json::json!([value]);
+        }
+        (format!("return {}", wrapped(levels, "[", "1", "]")), value)
+    }
+
+    fn objects(levels: usize) -> (String, Json) {
+        let mut value = serde_json::json!(1);
+        for _ in 0..levels {
+            value = serde_json::json!({"a": value});
+        }
+        (
+            format!("return {}", wrapped(levels, "{a: ", "1", "}")),
+            value,
+        )
+    }
+
+    /// The tokenizer has its own limit for strings inside strings, 16, so
+    /// the levels beyond it are groups inside the innermost string.
+    fn templates(levels: usize) -> (String, Json) {
+        let strings = levels.min(16);
+        let inner = wrapped(levels - strings, "(", "1", ")");
+        (
+            format!("return {}", wrapped(strings, "`a${", &inner, "}`")),
+            Json::String(format!("{}1", "a".repeat(strings))),
+        )
+    }
+
+    fn arguments(levels: usize) -> (String, Json) {
+        (
+            format!(
+                "const same = value => value\nreturn {}",
+                wrapped(levels, "same(", "1", ")")
+            ),
+            serde_json::json!(1),
+        )
+    }
+
+    fn blocks(levels: usize) -> (String, Json) {
+        (
+            wrapped(levels, "if (true) { ", "return 1", " }"),
+            serde_json::json!(1),
+        )
+    }
+
+    /// A function called where it is written costs three steps: the group
+    /// around it, its body, and the expression that is its body.
+    fn functions(levels: usize) -> (String, Json) {
+        (
+            format!("return {}", wrapped(levels, "(() => ", "1", ")()")),
+            serde_json::json!(1),
+        )
+    }
+
+    /// A statement costs one step, a function's body one, and each
+    /// expression inside another one: the operators of an expression cost
+    /// none. A script at the limit of 64 steps parses and runs on the stack
+    /// a workflow has, and one step more is refused.
+    #[test]
+    fn a_script_at_the_nesting_limit_parses_and_runs_and_one_step_more_is_refused() {
+        // The `return` and its expression are two steps; an `if` is one
+        // step, and so is the `return` in the innermost one.
+        let shapes: [(&str, Nesting, usize); 7] = [
+            ("groups", groups, 62),
+            ("arrays", arrays, 62),
+            ("objects", objects, 62),
+            ("templates", templates, 62),
+            ("arguments", arguments, 62),
+            ("blocks", blocks, 62),
+            ("functions", functions, 20),
+        ];
+        for (name, shape, levels) in shapes {
+            let (body, expected) = shape(levels);
+            assert_eq!(
+                parse_and_run_on_a_workflow_thread(script(&body)),
+                Ok(expected),
+                "{name} nested {levels} deep"
+            );
+            let (body, _) = shape(levels + 1);
+            assert_eq!(
+                parse_and_run_on_a_workflow_thread(script(&body)),
+                Err("this script nests too deeply".to_string()),
+                "{name} nested {} deep",
+                levels + 1
+            );
+        }
+    }
+
+    /// Every operator level in one expression, at the deepest place a
+    /// script may have: the levels take no step of their own.
+    #[test]
+    fn the_operators_of_an_expression_cost_no_nesting_step() {
+        let operators = "1 + 2 * 3 - 4 / 2 % 5 < 9 && !false || null ?? 7 === 7 ? 1 : 0";
+        let body = format!("return {}", wrapped(61, "(", operators, ")"));
+        assert_eq!(
+            parse_and_run_on_a_workflow_thread(script(&body)),
+            Ok(serde_json::json!(1))
+        );
+    }
+
     // ----- resume -----------------------------------------------------------
 
     #[tokio::test]

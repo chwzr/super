@@ -11,8 +11,13 @@ use crate::ast::{
 use crate::diagnostic::Diagnostic;
 use crate::lexer::{Interner, Keyword, Symbol, Tok, Token};
 
-/// The deepest expression or block nesting the parser accepts. The release
-/// profile aborts on a stack overflow, so recursion is bounded explicitly.
+/// The deepest nesting the parser accepts, in steps. A statement costs one
+/// step, so does the body of a function, and so does each expression that
+/// stands inside another: a call's argument, an item of an array, a field's
+/// value, an index, a group in parentheses, a `${...}` of a template, a
+/// branch of `? :`. The operators of one expression cost nothing. The
+/// release profile aborts on a stack overflow, so this bound is what keeps
+/// the parser's recursion within the stack of the thread it runs on.
 pub(crate) const MAX_DEPTH: u32 = 64;
 
 pub(crate) struct Parsed {
@@ -377,7 +382,8 @@ impl Parser<'_> {
         if level > MAX_BINARY_LEVEL {
             return self.unary(interner);
         }
-        self.enter()?;
+        // The operator levels are a fixed number of calls for each
+        // expression, so they take no step of their own.
         let mut left = self.binary(interner, level + 1)?;
         while let Some((operator_level, operator)) = binary_operator(self.peek()) {
             if operator_level != level {
@@ -391,7 +397,6 @@ impl Parser<'_> {
                 Operator::Logical(op) => self.ast.push_expr(Expr::Logical { op, left, right }, pos),
             };
         }
-        self.leave();
         Ok(left)
     }
 
