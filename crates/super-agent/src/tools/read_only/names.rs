@@ -45,6 +45,24 @@ const CHANGES_LOADING: [&str; 38] = [
     "textdomaindir",
 ];
 
+/// Names the shell fills in by itself for the script that runs. An
+/// assignment to one of them stays visible as a command of its own.
+pub(crate) const SHELL_OWNED: [&str; 13] = [
+    "BASHOPTS",
+    "BASH_VERSINFO",
+    "EUID",
+    "PPID",
+    "SHELLOPTS",
+    "UID",
+    "FUNCNAME",
+    "GROUPS",
+    "BASH_ARGC",
+    "BASH_ARGV",
+    "BASH_LINENO",
+    "BASH_SOURCE",
+    "BASHPID",
+];
+
 /// Whether an assignment to `name` changes how the shell finds or runs
 /// commands: the search paths, the start files, the tables of functions
 /// and aliases, the locale, and what a loader reads.
@@ -63,6 +81,12 @@ pub(crate) fn steers_execution(name: &str) -> bool {
     changes_loading(name)
         || matches!(name, "IFS" | "PS4" | "PROMPT4")
         || NUMBER_VARIABLES.contains(&name)
+}
+
+/// The name of a function as the shells take it after an option for
+/// functions: a letter or `_`, then letters, digits, `_`, `.`, `:` and `-`.
+pub(crate) fn is_function_name(name: &str) -> bool {
+    regex!(r"^[A-Za-z_][A-Za-z0-9_.:-]*$").is_match(name)
 }
 
 #[cfg(test)]
@@ -89,5 +113,14 @@ mod tests {
         assert!(steers_execution("MANPATH"));
         assert!(!steers_execution("PWD"));
         assert!(!steers_execution("ZZQ"));
+    }
+
+    #[test]
+    fn a_function_name_may_hold_dots_colons_and_dashes() {
+        assert!(is_function_name("a.b:c-d"));
+        assert!(is_function_name("_x"));
+        assert!(!is_function_name("1a"));
+        assert!(!is_function_name("a b"));
+        assert!(!is_function_name(""));
     }
 }

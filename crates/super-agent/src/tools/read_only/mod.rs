@@ -24,8 +24,10 @@ macro_rules! regex {
     }};
 }
 
+mod brackets;
 mod builder;
 mod command;
+mod declaration;
 mod names;
 mod options;
 mod raw;
@@ -33,6 +35,8 @@ mod record;
 mod redirect;
 mod rules;
 mod scan;
+mod shapes;
+mod statements;
 mod tables;
 mod tree;
 mod value;

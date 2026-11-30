@@ -1,10 +1,10 @@
 //! The walk over the tree of a line. It collects every single command and
 //! refuses every shape it cannot follow.
 //!
-//! So far it follows plain commands joined by `;`, `&&`, `||`, a pipe and a
-//! line break, statements with redirects, and the commands nested in the
-//! words of a command. Every other kind of statement is refused, so a line
-//! that holds one is not read-only yet.
+//! It follows plain commands, tests in brackets, declarations, assignments
+//! and negations, joined by `;`, `&&`, `||`, a pipe and a line break or
+//! grouped in parentheses, and the commands nested in their words. A loop
+//! and an `if` are refused so far.
 
 use std::collections::HashSet;
 
@@ -13,11 +13,10 @@ use tree_sitter::Node;
 use super::raw;
 use super::record::{Analysis, Command, Refused, Walked};
 use super::redirect;
+use super::shapes;
+use super::statements;
 use super::tree::{self, any_node, children};
 use super::variables::Variables;
-
-/// The tokens between the statements of a line, a list and a pipeline.
-const SEPARATORS: [&str; 7] = ["&&", "||", "|", ";", "&", "|&", "\n"];
 
 /// How deep nested commands may stand inside one another. The walk goes
 /// down several calls for each of them, so a line that nests them without
@@ -56,6 +55,12 @@ pub(crate) struct Walk<'source> {
     pub(crate) reads_unset_job_id: bool,
     /// The names the line set to nothing or took away with `unset`.
     pub(crate) set_or_unset: HashSet<String>,
+    /// How many loops are being walked ahead to find the variables they
+    /// change. No loop is followed yet, so it stays at zero.
+    pub(crate) dry_walks: usize,
+    /// How many loops, branches, groups and negations the walk is inside
+    /// of.
+    pub(crate) statements_inside: usize,
     /// How many nested commands the walk is inside of.
     nesting: usize,
 }
@@ -67,12 +72,15 @@ pub(crate) fn walk(root: Node<'_>, source: &str, home: &str) -> Walked {
         return Err(Refused);
     }
     redirect::shapes(root, source)?;
-    let mut walk = Walk::new(source, home);
-    let mut variables = Variables::default();
-    walk.statement(root, &mut variables, true)?;
+    shapes::declarations(root, source)?;
+    statements::glued(root, source)?;
     let has_loop = any_node(root, &|node| {
         matches!(node.kind(), "for_statement" | "while_statement")
     });
+    let mut walk = Walk::new(source, home);
+    let mut variables = Variables::default();
+    walk.statement(root, &mut variables, true)?;
+    shapes::collected(&walk.commands, has_loop)?;
     Ok(Analysis {
         commands: walk.commands,
         bare_assignment_names: walk.names,
@@ -99,6 +107,8 @@ impl<'source> Walk<'source> {
             background_seen: false,
             reads_unset_job_id: false,
             set_or_unset: HashSet::new(),
+            dry_walks: 0,
+            statements_inside: 0,
             nesting: 0,
         }
     }
@@ -128,40 +138,17 @@ impl<'source> Walk<'source> {
             "redirected_statement" => self.redirected(node, variables, and_chain),
             "comment" => Ok(()),
             "program" | "list" | "pipeline" => self.sequence(node, variables, and_chain),
+            "negated_command" => self.negated(node, variables),
+            "declaration_command" => self.declaration(node, variables),
+            "variable_assignment" => self.assignment_statement(node, variables),
+            "subshell" => self.subshell(node, variables),
+            "test_command" => self.test(node, variables),
+            "unset_command" => self.unset(node, variables),
+            // A loop, an `if`, a `case`, a function, a group in braces,
+            // several assignments in a row, and whatever else the grammar
+            // knows.
             _ => Err(Refused),
         }
-    }
-
-    /// A line, a list or a pipeline: its statements in order.
-    fn sequence(
-        &mut self,
-        node: Node<'_>,
-        variables: &mut Variables,
-        and_chain: bool,
-    ) -> Result<(), Refused> {
-        let parts = children(node);
-        let passes_on = and_chain
-            && match node.kind() {
-                "program" => parts.iter().filter(|part| part.kind() != "comment").count() == 1,
-                "list" => parts
-                    .iter()
-                    .filter(|part| SEPARATORS.contains(&part.kind()))
-                    .all(|part| part.kind() == "&&"),
-                _ => false,
-            };
-        let first = self.commands.len();
-        for part in parts {
-            if part.kind() == "&" {
-                self.background_seen = true;
-            }
-            if !SEPARATORS.contains(&part.kind()) {
-                self.statement(part, variables, passes_on)?;
-            }
-        }
-        if node.kind() == "pipeline" && self.commands.len() == first {
-            self.commands.push(Command::stand_in(self.text(node)));
-        }
-        Ok(())
     }
 
     /// The inside of a nested command, `$(…)` or backticks. Its commands
@@ -294,11 +281,25 @@ mod tests {
 
     #[test]
     fn a_shape_the_walk_does_not_know_is_refused() {
-        assert_eq!(walked("for f in a b; do ls; done"), Err(Refused));
+        assert_eq!(walked("for ((i=0;i<1;i++)); do ls; done"), Err(Refused));
         assert_eq!(walked("echo $QZX"), Err(Refused));
         assert_eq!(walked("echo ${HOME}"), Err(Refused));
-        assert_eq!(walked("(ls)"), Err(Refused));
-        assert_eq!(walked("X=1"), Err(Refused));
+        assert_eq!(walked("{ ls; }"), Err(Refused));
+        assert_eq!(walked("X=1 Y=2"), Err(Refused));
+    }
+
+    #[test]
+    fn each_kind_of_statement_the_walk_knows_is_followed() {
+        for line in [
+            "(ls)",
+            "! ls",
+            "X=1",
+            "export X=1",
+            "unset X",
+            "[ -f a.txt ]",
+        ] {
+            assert!(walked(line).is_ok(), "{line}");
+        }
     }
 
     #[test]

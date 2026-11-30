@@ -203,6 +203,11 @@ impl Variables {
         self.values.insert(name.to_string(), value.into());
     }
 
+    /// The names the line has set so far.
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        self.values.keys().map(String::as_str)
+    }
+
     /// Whether the line has set `name` to a text the walk knows: a value
     /// without a placeholder.
     pub(crate) fn knows(&self, name: &str) -> bool {
@@ -229,13 +234,6 @@ impl Variables {
     /// An append to a name the line has not set changes nothing. A second,
     /// different written value does not replace the first: the name is then
     /// set to something unknown.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "the walk of an assignment as a statement and of a declaration calls this"
-        )
-    )]
     pub(crate) fn record(&mut self, assignment: &Setting, only_mark: bool) {
         let name = assignment.name.as_str();
         if only_mark {
@@ -259,6 +257,22 @@ impl Variables {
             self.set(name, joined);
         } else {
             self.set(name, assignment.value.clone());
+        }
+    }
+
+    /// Takes back what a branch, a loop body or the last stage of a
+    /// pipeline did on its own copy of this map. A name both have with
+    /// different values is set to something unknown here, and so is a name
+    /// the copy no longer has. A name only the copy has is not taken over.
+    pub(crate) fn merge_back(&mut self, branch: &Variables) {
+        let changed: Vec<String> = self
+            .values
+            .iter()
+            .filter(|(name, value)| branch.get(name) != Some(value.as_str()))
+            .map(|(name, _)| name.clone())
+            .collect();
+        for name in changed {
+            self.mark_unknown(&name);
         }
     }
 
@@ -831,6 +845,30 @@ mod tests {
         assert!(variables.knows("empty"));
         assert!(!variables.knows("y"));
         assert!(!variables.knows("z"));
+    }
+
+    #[test]
+    fn what_a_branch_changed_is_unknown_once_it_is_merged_back() {
+        let mut outer = map(&[
+            ("same", "1"),
+            ("changed", "1"),
+            ("gone", "1"),
+            ("doubted", UNCERTAIN),
+        ]);
+        let branch = map(&[
+            ("same", "1"),
+            ("changed", "2"),
+            ("new", "3"),
+            ("doubted", "x"),
+        ]);
+        outer.merge_back(&branch);
+        assert_eq!(outer.get("same"), Some("1"));
+        assert_eq!(outer.get("changed"), Some(TRACKED_UNKNOWN));
+        assert_eq!(outer.get("gone"), Some(TRACKED_UNKNOWN));
+        // A name only the branch has is not taken over, and a name in
+        // doubt stays in doubt.
+        assert_eq!(outer.get("new"), None);
+        assert_eq!(outer.get("doubted"), Some(UNCERTAIN));
     }
 
     #[test]
