@@ -205,14 +205,18 @@ async fn a_session_loaded_again_rebuilds_its_agents_and_resumes_one_from_its_tra
     first.stop_background_tasks();
     drop(first);
 
-    // ListAgents lists them.
-    let listing = tool(&second, "ListAgents")
-        .execute("list", json!({}), CancellationToken::new(), None)
-        .await
-        .unwrap();
-    assert_eq!(listing.details["agents"][0]["id"], json!(work.id));
-    assert_eq!(listing.details["agents"][0]["status"], json!("completed"));
-    assert_eq!(listing.details["agents"][1]["status"], json!("stopped"));
+    // They stopped running before the session was loaded, so ListAgents
+    // lists neither; their ids and names still find them.
+    let list = || async {
+        tool(&second, "ListAgents")
+            .execute("list", json!({}), CancellationToken::new(), None)
+            .await
+            .unwrap()
+    };
+    let listing = list().await;
+    assert_eq!(listing.output_text(), "Subagents (0):");
+    assert_eq!(listing.details["agents"], json!([]));
+    assert_eq!(registry(&second).list_started().len(), 2);
 
     // A message to the finished agent resumes it from its transcript.
     let sent = tool(&second, "SendMessage")
@@ -236,6 +240,11 @@ async fn a_session_loaded_again_rebuilds_its_agents_and_resumes_one_from_its_tra
     assert!(notice.contains(&format!("<task-id>{}</task-id>", work.id)));
     assert!(notice.contains("<tool-use-id>call_3</tool-use-id>"));
     assert!(notice.contains("<result>second report</result>"));
+    // The agent that ran again is listed again.
+    let listing = list().await;
+    assert_eq!(listing.details["agents"].as_array().unwrap().len(), 1);
+    assert_eq!(listing.details["agents"][0]["id"], json!(work.id));
+    assert_eq!(listing.details["agents"][0]["status"], json!("completed"));
     // The stored transcript holds the system message with the lists too.
     let resumed = &seen.of("child task")[1];
     let messages = &resumed.context.messages;

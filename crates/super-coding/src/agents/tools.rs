@@ -547,9 +547,10 @@ impl AgentTool for ListAgentsTool {
                 format!("cursor '{cursor}' is not one ListAgents gave; leave it out to list from the start.")
             })?,
         };
-        // The agents this session started; a workflow's or a job's children
-        // run as their workflow or job says.
-        let agents = registry.list_started();
+        // The agents this session started that run or stopped running a
+        // moment ago; a workflow's or a job's children run as their workflow
+        // or job says.
+        let agents = registry.listed();
         let page: Vec<super::AgentInfo> =
             agents.iter().skip(start).take(PAGE_SIZE).cloned().collect();
         let next = Some(start.saturating_add(PAGE_SIZE)).filter(|next| *next < agents.len());

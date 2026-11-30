@@ -9,7 +9,9 @@
 //! foreground is part of the parent's turn and ends with it.
 //!
 //! A finished agent keeps its session, so a message sent to it with
-//! `SendMessage` resumes it as a background run.
+//! `SendMessage` resumes it as a background run. It leaves the listing of
+//! `ListAgents` [`LISTED_AFTER_END`] after it stopped running
+//! ([`AgentRegistry::listed`]); its id and its name still find it.
 //!
 //! An agent has a name when its `Agent` call gave it one ([`checked_name`]
 //! says what a name may be). A message reaches it by its id or by that
@@ -58,6 +60,7 @@ use serde_json::{Value, json};
 use std::io::BufRead as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, Instant};
 use super_agent::AgentMessage;
 use super_ai::{ContentBlock, Model, ThinkingLevel, UserContent, UserMessage};
 use tokio_util::sync::CancellationToken;
@@ -72,6 +75,9 @@ pub const MAX_RUNNING: usize = 20;
 pub const MAX_DEPTH: usize = 3;
 /// An agent's name has at most this many characters.
 pub const MAX_NAME_LENGTH: usize = 64;
+/// For how long an agent that stopped running stays in the listing of
+/// `ListAgents`.
+pub const LISTED_AFTER_END: Duration = Duration::from_secs(30);
 
 /// The words that address something other than an agent, so that no agent
 /// is named so, in any case of their letters.
@@ -336,6 +342,10 @@ struct RunState {
     /// Ends the run in flight: the task's stop signal for a background run,
     /// a token of the caller's turn for a foreground one.
     stop: Option<CancellationToken>,
+    /// When the agent leaves the listing of `ListAgents`:
+    /// [`LISTED_AFTER_END`] after its latest run ended. `None` while it
+    /// runs.
+    unlisted_at: Option<Instant>,
 }
 
 impl AgentRecord {
@@ -371,12 +381,15 @@ impl AgentRecord {
                 status: TaskStatus::Running,
                 background,
                 stop: Some(stop),
+                unlisted_at: None,
             }),
         }
     }
 
     /// A record of an agent rebuilt from its stored session, which does not
-    /// run; its session is built when it is needed.
+    /// run; its session is built when it is needed. It stopped running
+    /// before the session was loaded, so it has left the listing of
+    /// `ListAgents`.
     pub(crate) fn stored(stored: StoredAgent) -> Self {
         AgentRecord {
             id: stored.id.clone(),
@@ -392,6 +405,7 @@ impl AgentRecord {
                 status: stored.status,
                 background: stored.background,
                 stop: None,
+                unlisted_at: Some(Instant::now()),
             }),
             stored: Some(stored),
         }
@@ -459,6 +473,7 @@ impl AgentRecord {
         state.status = TaskStatus::Running;
         state.background = background;
         state.stop = Some(stop);
+        state.unlisted_at = None;
     }
 
     fn end_run(&self, outcome: &ChildTurnOutcome) {
@@ -469,6 +484,17 @@ impl AgentRecord {
             AgentStatus::Interrupted => TaskStatus::Stopped,
         };
         state.stop = None;
+        state.unlisted_at = Some(Instant::now() + LISTED_AFTER_END);
+    }
+
+    /// Whether `ListAgents` lists the agent at `now`: it runs, or it
+    /// stopped running less than [`LISTED_AFTER_END`] before.
+    fn is_listed_at(&self, now: Instant) -> bool {
+        self.state
+            .lock()
+            .unwrap()
+            .unlisted_at
+            .is_none_or(|unlisted_at| now < unlisted_at)
     }
 
     fn info(&self, owner: Option<&AgentSession>) -> AgentInfo {
@@ -556,11 +582,31 @@ impl AgentRegistry {
     }
 
     /// The agents the session started itself (with `Agent`, or a skill
-    /// that runs in an agent), oldest first: what `ListAgents` lists.
+    /// that runs in an agent), oldest first: those `SendMessage` reaches.
     pub fn list_started(&self) -> Vec<AgentInfo> {
         let mut agents = self.list();
         agents.retain(|agent| agent.origin.is_agent_call());
         agents
+    }
+
+    /// What `ListAgents` lists: the agents the session started itself that
+    /// run or stopped running less than [`LISTED_AFTER_END`] ago, oldest
+    /// first. An agent that has left the listing is still found by its id
+    /// and its name, and a message resumes it.
+    pub fn listed(&self) -> Vec<AgentInfo> {
+        self.listed_at(Instant::now())
+    }
+
+    /// [`listed`](Self::listed) as it is at `now`.
+    pub fn listed_at(&self, now: Instant) -> Vec<AgentInfo> {
+        let owner = self.owner.upgrade();
+        self.records
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|record| record.origin.is_agent_call() && record.is_listed_at(now))
+            .map(|record| record.info(owner.as_deref()))
+            .collect()
     }
 
     /// The agent with this id, else the newest agent with this name; with
@@ -878,6 +924,7 @@ impl AgentRegistry {
             let mut state = record.state.lock().unwrap();
             state.status = TaskStatus::Stopped;
             state.stop = None;
+            state.unlisted_at = Some(Instant::now() + LISTED_AFTER_END);
         }
         record.save_run();
         if let Some(observer) = self

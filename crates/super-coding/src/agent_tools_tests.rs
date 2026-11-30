@@ -1494,6 +1494,93 @@ async fn list_agents_prints_a_row_for_each_agent_in_pages() {
     );
 }
 
+/// An agent leaves the listing of `ListAgents` 30 seconds after it stopped
+/// running. Its id still finds it, and a message resumes it, which lists it
+/// again.
+#[tokio::test]
+async fn an_agent_leaves_the_listing_soon_after_it_stopped_running() {
+    use crate::agents::registry::LISTED_AFTER_END;
+    use std::time::{Duration, Instant};
+    assert_eq!(LISTED_AFTER_END, Duration::from_secs(30));
+    let fixture = fixture(vec![
+        ("quick", vec![Some(text("ok")), Some(text("again"))]),
+        ("hold", vec![None]),
+    ])
+    .quiet();
+    let registry = fixture.registry();
+    for (description, prompt, background) in [("Done", "quick", false), ("Held", "hold", true)] {
+        registry
+            .start(
+                request(description, prompt, background),
+                "call",
+                CancellationToken::new(),
+            )
+            .await
+            .unwrap();
+    }
+    let agents = registry.list();
+    let (done, held) = (agents[0].clone(), agents[1].clone());
+    assert_eq!(done.status, TaskStatus::Completed);
+    let listed = |at: Instant| -> Vec<String> {
+        registry
+            .listed_at(at)
+            .into_iter()
+            .map(|agent| agent.id)
+            .collect()
+    };
+    let both = [done.id.clone(), held.id.clone()];
+    let only_held = std::slice::from_ref(&held.id);
+    let ended = Instant::now();
+    assert_eq!(listed(ended), both);
+    assert_eq!(listed(ended + Duration::from_secs(20)), both);
+    // Later the one that ended is gone, and the one that runs stays.
+    let later = Duration::from_secs(31);
+    assert_eq!(listed(ended + later), only_held);
+    assert_eq!(listed(ended + Duration::from_secs(3600)), only_held);
+    // The tool lists what is listed now.
+    let listing = fixture
+        .tool("ListAgents")
+        .execute("call", json!({}), CancellationToken::new(), None)
+        .await
+        .unwrap();
+    assert_eq!(listing.details["agents"].as_array().unwrap().len(), 2);
+    // An agent that left the listing is still one of the session's agents:
+    // its id finds it, and a message resumes it.
+    assert_eq!(registry.list_started().len(), 2);
+    assert_eq!(registry.find(&done.id).unwrap().id, done.id);
+    let sent = fixture
+        .tool("SendMessage")
+        .execute(
+            "call",
+            json!({"to": done.id, "message": "once more"}),
+            CancellationToken::new(),
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(sent.details["resumed"], true);
+    // While it runs it is listed whenever one looks, and for another 30
+    // seconds from the end of this run.
+    let session = fixture.session.clone();
+    let id = done.id.clone();
+    eventually("the resumed run ends", || {
+        session
+            .background_tasks()
+            .find(&id)
+            .is_some_and(|task| !task.status.is_running())
+    })
+    .await;
+    let again = fixture.registry();
+    eventually("the run is closed", || {
+        again.find(&id).unwrap().status == TaskStatus::Completed
+    })
+    .await;
+    let ended = Instant::now();
+    assert_eq!(listed(ended), both);
+    assert_eq!(listed(ended + later), only_held);
+    fixture.session.stop_background_tasks();
+}
+
 /// Every agent has a short ref, which the listing prints after its name. A
 /// name or an id with a ref after it addresses exactly the agent of that
 /// row, also one whose name a newer agent was given.
