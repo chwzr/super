@@ -599,6 +599,9 @@ mod tests {
         assert!(!read_only("[x -f a.txt ]"));
         // A comment may hide where a nested command ends.
         assert!(!read_only("echo \"ab$(ls # all\n)\""));
+        // To the shell this is no comment: it runs `id`.
+        assert!(!read_only("[ a = a ]# ; id"));
+        assert!(read_only("[ a = a ] # ; id"));
         // White space a shell takes as part of a word.
         assert!(!read_only("ls\u{a0}-la"));
         assert!(!read_only("echo {'a',b}"));

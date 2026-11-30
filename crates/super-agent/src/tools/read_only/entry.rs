@@ -19,7 +19,7 @@ const KEYWORDS_BEFORE_A_GROUP: [&str; 6] = ["if", "elif", "else", "while", "unti
 /// The checks over the whole tree before the walk, in their order.
 pub(crate) fn before_the_walk(root: Node<'_>, source: &str) -> Result<(), Refused> {
     backticks(root, source)?;
-    glued_to_parentheses(root, source)?;
+    comments_and_keywords(root, source)?;
     shapes::declarations(root, source)?;
     top_is_covered(root, source)?;
     redirect::shapes(root, source)?;
@@ -54,13 +54,22 @@ fn backticks(node: Node<'_>, source: &str) -> Result<(), Refused> {
         .try_for_each(|part| backticks(part, source))
 }
 
-/// A comment or a keyword glued to a parenthesis. bash reads these one way
-/// and zsh another, as a group of patterns.
-fn glued_to_parentheses(node: Node<'_>, source: &str) -> Result<(), Refused> {
+/// A comment that begins where the shell begins no word, and a keyword
+/// glued to a parenthesis.
+///
+/// To the shell a `#` starts a comment only at the start of a word. The
+/// grammar also reads one directly behind a closing bracket, so that in
+/// `[ a = a ]# ; rm x` it takes for a comment what the shell runs. Behind
+/// a parenthesis, and for a keyword in front of one, bash reads one way and
+/// zsh another, as a group of patterns.
+fn comments_and_keywords(node: Node<'_>, source: &str) -> Result<(), Refused> {
     let parts = children(node);
     let before = |at: usize| at.checked_sub(1).and_then(|at| source.as_bytes().get(at));
-    let glued = match node.kind() {
-        "comment" => matches!(before(node.start_byte()), Some(b'(' | b')')),
+    let refused = match node.kind() {
+        "comment" => !matches!(
+            before(node.start_byte()),
+            None | Some(b' ' | b'\t' | b'\n' | b';' | b'&' | b'|')
+        ),
         "case_item" => {
             !parts.iter().any(|part| part.kind() == ")")
                 && tree::any_node(node, &|below| below.kind() == "comment")
@@ -71,12 +80,12 @@ fn glued_to_parentheses(node: Node<'_>, source: &str) -> Result<(), Refused> {
         }
         _ => false,
     };
-    if glued {
+    if refused {
         return Err(Refused);
     }
     parts
         .into_iter()
-        .try_for_each(|part| glued_to_parentheses(part, source))
+        .try_for_each(|part| comments_and_keywords(part, source))
 }
 
 /// Whether a function written with the keyword `function` and without `()`
@@ -203,43 +212,58 @@ mod tests {
     }
 
     #[test]
-    fn a_comment_glued_to_a_parenthesis_is_refused() {
-        assert_eq!(checked("ls # all (of it)", glued_to_parentheses), Ok(()));
-        assert_eq!(checked("echo \"ab$(ls) #x\"", glued_to_parentheses), Ok(()));
-        assert_eq!(checked("(ls)#x", glued_to_parentheses), Err(Refused));
-        assert_eq!(checked("(#x\nls)", glued_to_parentheses), Err(Refused));
+    fn a_comment_that_begins_no_word_is_refused() {
+        for line in [
+            "ls # all (of it)",
+            "# first\nls\n\t# last",
+            "ls;# all",
+            "ls &&# all\nid",
+            "ls |# all\nwc",
+            "echo \"ab$(ls) #x\" 'a#b' c#d",
+        ] {
+            assert_eq!(checked(line, comments_and_keywords), Ok(()), "{line}");
+        }
+        // The shell reads `]#` as a word and runs what follows the `;`.
+        for line in [
+            "[ a = a ]# ; rm a.txt",
+            "[[ a = a ]]# ; rm a.txt",
+            "(ls)#x",
+            "(#x\nls)",
+        ] {
+            assert_eq!(checked(line, comments_and_keywords), Err(Refused), "{line}");
+        }
     }
 
     #[test]
     fn a_keyword_glued_to_a_group_is_refused() {
         assert_eq!(
-            checked("if (true); then ls; fi", glued_to_parentheses),
+            checked("if (true); then ls; fi", comments_and_keywords),
             Ok(())
         );
         assert_eq!(
-            checked("if(true); then ls; fi", glued_to_parentheses),
+            checked("if(true); then ls; fi", comments_and_keywords),
             Err(Refused)
         );
         assert_eq!(
-            checked("if true; then ls; else(id); fi", glued_to_parentheses),
+            checked("if true; then ls; else(id); fi", comments_and_keywords),
             Err(Refused)
         );
         assert_eq!(
-            checked("while(true); do ls; done", glued_to_parentheses),
+            checked("while(true); do ls; done", comments_and_keywords),
             Err(Refused)
         );
     }
 
     #[test]
     fn a_function_with_a_group_on_the_line_of_its_name_is_refused() {
-        assert_eq!(checked("f() (ls)", glued_to_parentheses), Ok(()));
-        assert_eq!(checked("function f { ls; }", glued_to_parentheses), Ok(()));
+        assert_eq!(checked("f() (ls)", comments_and_keywords), Ok(()));
+        assert_eq!(checked("function f { ls; }", comments_and_keywords), Ok(()));
         assert_eq!(
-            checked("function f (ls)", glued_to_parentheses),
+            checked("function f (ls)", comments_and_keywords),
             Err(Refused)
         );
         assert_eq!(
-            checked("function f (ls) 2>&1", glued_to_parentheses),
+            checked("function f (ls) 2>&1", comments_and_keywords),
             Err(Refused)
         );
     }
@@ -252,7 +276,7 @@ mod tests {
             "case a in a) ls # all\n;; esac",
             "case a in (a) ls # all\n;; esac",
         ] {
-            assert_eq!(checked(line, glued_to_parentheses), Ok(()), "{line}");
+            assert_eq!(checked(line, comments_and_keywords), Ok(()), "{line}");
         }
     }
 
