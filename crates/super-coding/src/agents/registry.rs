@@ -307,10 +307,9 @@ pub(crate) fn sessions_above(session: &AgentSession) -> anyhow::Result<Vec<Arc<A
     let mut above = Vec::new();
     let mut link = session.agent_link().cloned();
     while let Some(current) = link {
-        let parent = current
-            .parent
-            .upgrade()
-            .context("A session above this agent has ended, so the message cannot reach it.")?;
+        let parent = current.parent.upgrade().context(
+            "The main conversation cannot be reached: a session above this agent has ended.",
+        )?;
         link = parent.agent_link().cloned();
         above.push(parent);
     }

@@ -397,8 +397,9 @@ impl AgentTool for SendMessageTool {
             .map_or_else(|| MAIN.to_string(), |link| link.id.clone());
 
         // The sessions above this one, the main conversation last.
-        let above = sessions_above(&session)?;
+        let above = sessions_above(&session);
         if to == MAIN {
+            let above = above?;
             let main = above
                 .last()
                 .context("This is the main session; give the id or name of one of its agents.")?;
@@ -413,6 +414,7 @@ impl AgentTool for SendMessageTool {
         // `from` named it.
         if let Some(agent) = above
             .iter()
+            .flatten()
             .find(|agent| agent.agent_link().is_some_and(|link| link.id == to))
         {
             agent.queue_entry(agent_message(&from, to, &args.message), Priority::Next);
@@ -471,16 +473,16 @@ pub struct ListAgentsTool {
 
 /// An agent as the listing's details give it to clients: its id, its name
 /// when it has one, its ref, its description, its type and its status.
-fn listed(agent: &super::AgentInfo) -> Value {
-    let mut listed = json!({"id": agent.id});
+fn listing_entry(agent: &super::AgentInfo) -> Value {
+    let mut entry = json!({"id": agent.id});
     if let Some(name) = &agent.name {
-        listed["name"] = json!(name);
+        entry["name"] = json!(name);
     }
-    listed["ref"] = json!(agent.short_ref);
-    listed["description"] = json!(agent.description);
-    listed["type"] = json!(agent.agent_type);
-    listed["status"] = json!(agent.status);
-    listed
+    entry["ref"] = json!(agent.short_ref);
+    entry["description"] = json!(agent.description);
+    entry["type"] = json!(agent.agent_type);
+    entry["status"] = json!(agent.status);
+    entry
 }
 
 /// What sets the fields of a row of the listing apart.
@@ -590,7 +592,7 @@ impl AgentTool for ListAgentsTool {
             agents.iter().skip(start).take(PAGE_SIZE).cloned().collect();
         let next = Some(start.saturating_add(PAGE_SIZE)).filter(|next| *next < agents.len());
         // The model reads the listing as text; clients get it as data.
-        let mut details = json!({"agents": page.iter().map(listed).collect::<Vec<Value>>()});
+        let mut details = json!({"agents": page.iter().map(listing_entry).collect::<Vec<Value>>()});
         if let Some(next) = next {
             details["nextCursor"] = Value::String(next.to_string());
         }
