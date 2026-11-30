@@ -125,8 +125,11 @@ pub fn stream_simple(model: &Model, context: &Context, options: &StreamOptions) 
 }
 
 #[cfg(feature = "native")]
-async fn dispatch(model: Model, context: Context, mut options: StreamOptions, sink: EventSink) {
+async fn dispatch(model: Model, mut context: Context, mut options: StreamOptions, sink: EventSink) {
     options.reasoning = model.map_thinking_level(options.reasoning);
+    if !model.accepts_system_messages() {
+        context.messages = crate::types::system_messages_as_user(context.messages);
+    }
     if model.base_url.contains("{DATABRICKS_HOST}") {
         let builder = api::PartialBuilder::new(&model, sink);
         builder.fail(

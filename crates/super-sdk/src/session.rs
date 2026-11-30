@@ -1924,6 +1924,7 @@ fn user_message(args: &PromptArgs) -> AgentMessage {
     }
     AgentMessage::User(UserMessage {
         content: UserContent::Blocks(blocks),
+        typed: None,
         timestamp: super_ai::now_ms(),
     })
 }

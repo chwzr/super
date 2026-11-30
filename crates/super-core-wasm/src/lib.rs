@@ -286,6 +286,7 @@ impl SuperAgent {
             };
             let prompt = AgentMessage::User(UserMessage {
                 content,
+                typed: None,
                 timestamp: super_ai::now_ms(),
             });
             let emit: EventSink = Arc::new(move |event: AgentEvent| {
@@ -427,6 +428,7 @@ impl SuperAgent {
         }
         queue.push(AgentMessage::User(UserMessage {
             content,
+            typed: None,
             timestamp: super_ai::now_ms(),
         }));
         Ok(())

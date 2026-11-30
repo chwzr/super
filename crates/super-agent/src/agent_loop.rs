@@ -266,7 +266,12 @@ async fn stream_assistant(
         None => None,
     };
     let messages = transformed.as_deref().unwrap_or(&context.messages);
-    let llm_messages = (config.convert_to_llm)(messages);
+    let mut llm_messages = (config.convert_to_llm)(messages);
+    // A model that takes no system-role message inside a conversation gets
+    // its text in the user role, whatever function reaches the provider.
+    if !config.model.accepts_system_messages() {
+        llm_messages = super_ai::system_messages_as_user(llm_messages);
+    }
     let llm_context = super_ai::Context {
         system_prompt: Some(context.system_prompt.clone()),
         openai_responses_input: context.openai_responses_input.clone(),

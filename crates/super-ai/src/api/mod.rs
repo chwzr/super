@@ -435,7 +435,14 @@ pub fn apply_provider_headers(
     if model.provider != "github-copilot" {
         return request;
     }
-    let initiator = if matches!(context.messages.last(), Some(Message::User(_))) {
+    // What the harness adds after the user's message does not make the
+    // request the agent's own.
+    let last = context
+        .messages
+        .iter()
+        .rev()
+        .find(|message| !matches!(message, Message::System(_)));
+    let initiator = if matches!(last, Some(Message::User(_))) {
         "user"
     } else {
         "agent"
@@ -454,7 +461,7 @@ pub fn apply_provider_headers(
             .content
             .iter()
             .any(|block| matches!(block, ContentBlock::Image { .. })),
-        Message::Assistant(_) => false,
+        Message::Assistant(_) | Message::System(_) => false,
     });
     if has_images {
         request = request.header("copilot-vision-request", "true");
@@ -480,6 +487,60 @@ mod provider_header_tests {
         );
         let seconds = retry_after_seconds(&headers).unwrap();
         assert!((598..=601).contains(&seconds), "{seconds}");
+    }
+
+    /// A list or a note the harness puts after the user's message leaves
+    /// the request the user's own.
+    #[test]
+    fn a_system_message_after_the_users_message_leaves_the_request_the_users() {
+        let model = Model {
+            id: "gpt".into(),
+            name: String::new(),
+            api: "openai-responses".into(),
+            provider: "github-copilot".into(),
+            base_url: "https://api.individual.githubcopilot.com".into(),
+            reasoning: false,
+            input: vec!["text".into()],
+            cost: Default::default(),
+            prompt_cache: None,
+            context_window: 1,
+            max_tokens: 1,
+            compat: None,
+            thinking_level_map: Default::default(),
+            headers: Default::default(),
+            sampling_params: Default::default(),
+        };
+        let initiator = |messages: Vec<Message>| {
+            let request = apply_provider_headers(
+                crate::stream::http_client().post("https://example.invalid"),
+                &model,
+                &Context {
+                    messages,
+                    ..Default::default()
+                },
+                &crate::StreamOptions::default(),
+            )
+            .build()
+            .unwrap();
+            request.headers()["x-initiator"]
+                .to_str()
+                .unwrap()
+                .to_string()
+        };
+        let user = Message::User(crate::types::UserMessage {
+            content: crate::types::UserContent::Text("go".into()),
+            typed: None,
+            timestamp: 1,
+        });
+        let system = Message::System(crate::types::SystemMessage {
+            kind: "test".into(),
+            content: "a list".into(),
+            timestamp: 1,
+        });
+        let answer = Message::Assistant(AssistantMessage::empty("a", "b", "c"));
+        assert_eq!(initiator(vec![user.clone()]), "user");
+        assert_eq!(initiator(vec![user.clone(), system.clone()]), "user");
+        assert_eq!(initiator(vec![user, answer, system]), "agent");
     }
 
     #[test]

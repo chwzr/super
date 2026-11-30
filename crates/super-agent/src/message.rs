@@ -3,8 +3,8 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use super_ai::{
-    AssistantMessage, ContentBlock, Message, TimestampMs, ToolResultMessage, UserContent,
-    UserMessage,
+    AssistantMessage, ContentBlock, Message, SystemMessage, TimestampMs, ToolResultMessage,
+    UserContent, UserMessage,
 };
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -59,6 +59,10 @@ pub enum AgentMessage {
     User(UserMessage),
     Assistant(AssistantMessage),
     ToolResult(ToolResultMessage),
+    /// What the harness itself tells the model inside the conversation. It
+    /// reaches a provider that takes such a message in the system role, and
+    /// every other provider in the user role.
+    System(SystemMessage),
     BashExecution(BashExecutionMessage),
     Custom(CustomMessage),
     BranchSummary(BranchSummaryMessage),
@@ -71,6 +75,7 @@ impl AgentMessage {
             AgentMessage::User(_) => "user",
             AgentMessage::Assistant(_) => "assistant",
             AgentMessage::ToolResult(_) => "toolResult",
+            AgentMessage::System(_) => "system",
             AgentMessage::BashExecution(_) => "bashExecution",
             AgentMessage::Custom(_) => "custom",
             AgentMessage::BranchSummary(_) => "branchSummary",
@@ -81,6 +86,18 @@ impl AgentMessage {
     pub fn user(text: impl Into<String>) -> Self {
         AgentMessage::User(UserMessage {
             content: UserContent::Text(text.into()),
+            typed: None,
+            timestamp: super_ai::now_ms(),
+        })
+    }
+
+    /// A message of the role `system` inside the conversation: `content`
+    /// for the model, and `kind` for clients, which decide by it what to
+    /// show.
+    pub fn system(kind: impl Into<String>, content: impl Into<String>) -> Self {
+        AgentMessage::System(SystemMessage {
+            kind: kind.into(),
+            content: content.into(),
             timestamp: super_ai::now_ms(),
         })
     }
@@ -92,6 +109,7 @@ impl From<Message> for AgentMessage {
             Message::User(u) => AgentMessage::User(u),
             Message::Assistant(a) => AgentMessage::Assistant(a),
             Message::ToolResult(t) => AgentMessage::ToolResult(t),
+            Message::System(s) => AgentMessage::System(s),
         }
     }
 }
@@ -113,6 +131,11 @@ pub fn convert_to_llm_as_is(messages: &[AgentMessage]) -> Vec<Message> {
             AgentMessage::User(u) => out.push(Message::User(u.clone())),
             AgentMessage::Assistant(a) => out.push(Message::Assistant(a.clone())),
             AgentMessage::ToolResult(t) => out.push(Message::ToolResult(t.clone())),
+            AgentMessage::System(s) => {
+                if !s.content.trim().is_empty() {
+                    out.push(Message::System(s.clone()));
+                }
+            }
             AgentMessage::BashExecution(b) => {
                 if b.exclude_from_context {
                     continue;
@@ -125,26 +148,30 @@ pub fn convert_to_llm_as_is(messages: &[AgentMessage]) -> Vec<Message> {
                 }
                 out.push(Message::User(UserMessage {
                     content: UserContent::Text(text),
-                    timestamp: b.timestamp,
+                    typed: None,
+ timestamp: b.timestamp,
                 }));
             }
             AgentMessage::Custom(c) => out.push(Message::User(UserMessage {
                 content: c.content.clone(),
-                timestamp: c.timestamp,
+                typed: None,
+ timestamp: c.timestamp,
             })),
             AgentMessage::BranchSummary(b) => out.push(Message::User(UserMessage {
                 content: UserContent::Text(format!(
                     "Summary of an abandoned conversation branch:\n\n{}",
                     b.summary
                 )),
-                timestamp: b.timestamp,
+                typed: None,
+ timestamp: b.timestamp,
             })),
             AgentMessage::CompactionSummary(c) => out.push(Message::User(UserMessage {
                 content: UserContent::Text(format!(
                     "The conversation history before this point was compacted into this summary:\n\n{}",
                     c.summary
                 )),
-                timestamp: c.timestamp,
+                typed: None,
+ timestamp: c.timestamp,
             })),
         }
     }
@@ -323,8 +350,46 @@ mod tests {
                     format!("aborted:{}", result.tool_call_id)
                 }
                 Message::ToolResult(result) => format!("result:{}", result.tool_call_id),
+                Message::System(_) => "system".to_string(),
             })
             .collect()
+    }
+
+    #[test]
+    fn a_system_message_keeps_its_role_on_the_way_to_the_provider() {
+        let message = AgentMessage::system("session_lists", "a list");
+        assert_eq!(message.role(), "system");
+        let value = serde_json::to_value(&message).unwrap();
+        assert_eq!(value["role"], "system");
+        assert_eq!(value["kind"], "session_lists");
+        assert_eq!(value["content"], "a list");
+        assert_eq!(
+            serde_json::from_value::<AgentMessage>(value).unwrap(),
+            message
+        );
+
+        let converted = convert_to_llm(&[
+            AgentMessage::user("go"),
+            message,
+            // One that says nothing is left out.
+            AgentMessage::system("empty", "  "),
+        ]);
+        assert_eq!(shape(&converted), ["user", "system"]);
+        let Message::System(system) = &converted[1] else {
+            unreachable!()
+        };
+        assert_eq!(system.content, "a list");
+
+        // A call that was cut off is answered before a system message too.
+        let converted = convert_to_llm(&[
+            AgentMessage::user("go"),
+            calls(&["a"]),
+            AgentMessage::system("note", "a note"),
+        ]);
+        assert_eq!(
+            shape(&converted),
+            ["user", "assistant", "aborted:a", "system"]
+        );
     }
 
     #[test]

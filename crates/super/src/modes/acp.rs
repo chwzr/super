@@ -840,6 +840,7 @@ fn prompt_message(prompt: Vec<ContentBlock>) -> Result<UserMessage, agent_client
     }
     Ok(UserMessage {
         content: UserContent::Blocks(content),
+        typed: None,
         timestamp: super_ai::now_ms(),
     })
 }

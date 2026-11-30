@@ -1119,6 +1119,7 @@ mod tests {
                     mime_type: "image/png".into(),
                 },
             ]),
+            typed: None,
             timestamp: 0,
         });
         let Command::Prompt {

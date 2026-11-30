@@ -461,6 +461,7 @@ fn state_message(message: &AgentMessage) -> Value {
             "characters": text_chars(&result.content),
             "content": "omitted"
         }),
+        AgentMessage::System(system) => json!({"role": "system", "text": system.content}),
         AgentMessage::BashExecution(bash) => json!({
             "role": "bash", "command": bash.command, "outputCharacters": bash.output.chars().count(),
             "exitCode": bash.exit_code, "cancelled": bash.cancelled

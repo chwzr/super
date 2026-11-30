@@ -25,7 +25,7 @@ pub async fn stream(model: &Model, context: &Context, options: &StreamOptions, s
         "model": model.id,
         "context": {
             "systemPrompt": context.system_prompt,
-            "messages": context.messages,
+            "messages": wire_messages(context),
             "tools": context.tools,
         },
         "options": {
@@ -108,6 +108,22 @@ pub async fn stream(model: &Model, context: &Context, options: &StreamOptions, s
 enum Terminal {
     Done(StopReason),
     Error { message: String, aborted: bool },
+}
+
+/// The conversation as the gateway takes it: its three roles, and of a user
+/// message only what it reads. A system message goes out in the user role,
+/// and what the user typed, which only clients show, is left out.
+fn wire_messages(context: &Context) -> Value {
+    let mut messages = serde_json::to_value(crate::types::system_messages_as_user(
+        context.messages.clone(),
+    ))
+    .unwrap_or_default();
+    for message in messages.as_array_mut().into_iter().flatten() {
+        if let Some(message) = message.as_object_mut() {
+            message.remove("typed");
+        }
+    }
+    messages
 }
 
 fn handle_event(event: &SseEvent, builder: &mut PartialBuilder) -> Option<Terminal> {
@@ -304,6 +320,7 @@ mod tests {
             openai_responses_input: None,
             messages: vec![Message::User(UserMessage {
                 content: UserContent::Text("hi".into()),
+                typed: None,
                 timestamp: 1,
             })],
             tools: vec![],

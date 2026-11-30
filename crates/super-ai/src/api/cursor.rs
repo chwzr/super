@@ -1051,6 +1051,8 @@ fn split_context(context: &Context) -> SplitContext<'_> {
 
 fn root_message(message: &Message) -> Option<serde_json::Value> {
     match message {
+        // The protocol has no system role inside a conversation.
+        Message::System(system) => root_message(&Message::User(system.as_user())),
         Message::User(user) => Some(serde_json::json!({
             "role": "user",
             "content": [{"type": "text", "text": format!("<user_query>\n{}\n</user_query>", user.content.as_text())}],
@@ -1290,6 +1292,7 @@ mod tests {
             messages: vec![
                 Message::User(UserMessage {
                     content: UserContent::Text("old".into()),
+                    typed: None,
                     timestamp: now_ms(),
                 }),
                 Message::Assistant(crate::AssistantMessage {
@@ -1303,6 +1306,7 @@ mod tests {
                 }),
                 Message::User(UserMessage {
                     content: UserContent::Text("new".into()),
+                    typed: None,
                     timestamp: now_ms(),
                 }),
             ],
@@ -1885,7 +1889,7 @@ mod tests {
                 };
                 let mut context = Context {
                     system_prompt: Some("Follow SUPER instructions".into()),
-                    messages: vec![Message::User(UserMessage { content: UserContent::Text("hi".into()), timestamp: 0 })],
+                    messages: vec![Message::User(UserMessage { content: UserContent::Text("hi".into()), typed: None, timestamp: 0 })],
                     tools: vec![ToolDef { name: if shell_mode && mode != "shell-disabled" { "Bash".into() } else { "Read".into() }, description: "Test tool".into(), parameters: serde_json::json!({"type":"object","properties":{}}) }],
                     ..Default::default()
                 };

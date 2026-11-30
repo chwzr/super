@@ -244,7 +244,17 @@ fn uuid_ish() -> String {
 fn build_request(model: &Model, context: &Context, options: &StreamOptions) -> Value {
     let mut contents: Vec<Value> = Vec::new();
     for message in &context.messages {
+        // The API has no system role inside a conversation.
+        let as_user;
+        let message = match message {
+            Message::System(system) => {
+                as_user = Message::User(system.as_user());
+                &as_user
+            }
+            other => other,
+        };
         match message {
+            Message::System(_) => {}
             Message::User(user) => {
                 let parts = match &user.content {
                     UserContent::Text(t) => json!([{ "text": t }]),

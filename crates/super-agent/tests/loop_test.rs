@@ -345,6 +345,7 @@ async fn prepare_next_turn_replaces_context_before_the_next_request() {
                     super_ai::Message::User(user) => user.content.as_text(),
                     super_ai::Message::Assistant(assistant) => assistant.text(),
                     super_ai::Message::ToolResult(result) => result.tool_name.clone(),
+                    super_ai::Message::System(system) => system.content.clone(),
                 })
                 .collect(),
         );

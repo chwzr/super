@@ -597,6 +597,7 @@ async fn provider_probe() {
             let context = Context {
                 messages: vec![Message::User(UserMessage {
                     content: UserContent::Text("TLS proxy test".into()),
+                    typed: None,
                     timestamp: 0,
                 })],
                 ..Default::default()

@@ -295,7 +295,9 @@ pub(crate) fn fork_messages(messages: &[AgentMessage], fork: ForkTurns) -> Vec<A
             | AgentMessage::BranchSummary(_)
             | AgentMessage::CompactionSummary(_) => true,
             AgentMessage::Assistant(assistant) => assistant.tool_calls().next().is_none(),
+            // The child's own session says what it has to say itself.
             AgentMessage::ToolResult(_)
+            | AgentMessage::System(_)
             | AgentMessage::BashExecution(_)
             | AgentMessage::Custom(_) => false,
         })

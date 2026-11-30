@@ -56,6 +56,9 @@ pub struct OpenAICompat {
     pub force_adaptive_thinking: Option<bool>,
     pub supports_temperature: Option<bool>,
     pub supports_mid_convo_effort: Option<bool>,
+    /// The model takes a message of the role `system` inside a
+    /// conversation, after the first user message.
+    pub supports_mid_convo_system_messages: Option<bool>,
     pub allow_empty_signature: Option<bool>,
     pub send_session_affinity_headers: Option<bool>,
     pub session_affinity_format: Option<String>,
@@ -94,6 +97,9 @@ impl OpenAICompat {
             supports_mid_convo_effort: override_values
                 .supports_mid_convo_effort
                 .or(self.supports_mid_convo_effort),
+            supports_mid_convo_system_messages: override_values
+                .supports_mid_convo_system_messages
+                .or(self.supports_mid_convo_system_messages),
             allow_empty_signature: override_values
                 .allow_empty_signature
                 .or(self.allow_empty_signature),
@@ -167,6 +173,27 @@ impl Model {
         } else {
             &self.name
         }
+    }
+
+    /// Whether a request to this model may hold a message of the role
+    /// `system` inside the conversation ([`crate::types::SystemMessage`]):
+    /// the model's `compat` says it takes one, and its API is not one that
+    /// has no such role (Bedrock Converse, Google's APIs, Cursor's agent
+    /// protocol and the pi-messages gateway). For every other model the
+    /// message's text goes out in the user role.
+    pub fn accepts_system_messages(&self) -> bool {
+        !matches!(
+            self.api.as_str(),
+            "bedrock-converse-stream"
+                | "cursor-agent"
+                | "google-generative-ai"
+                | "google-vertex"
+                | "pi-messages"
+        ) && self
+            .compat
+            .as_ref()
+            .and_then(|compat| compat.supports_mid_convo_system_messages)
+            .unwrap_or(false)
     }
 
     /// Whether SUPER has a provider-native low-latency request for this model.
@@ -293,6 +320,41 @@ mod tests {
         model.provider = "google".into();
         model.api = "google-generative-ai".into();
         assert!(!model.supports_fast_mode());
+    }
+
+    #[test]
+    fn a_model_takes_system_messages_when_its_compat_says_so_and_its_api_has_the_role() {
+        let mut model = model();
+        assert!(!model.accepts_system_messages());
+        model.compat = Some(OpenAICompat {
+            supports_mid_convo_system_messages: Some(true),
+            ..Default::default()
+        });
+        for api in [
+            "openai-completions",
+            "openai-responses",
+            "openai-codex-responses",
+            "azure-openai-responses",
+        ] {
+            model.api = api.into();
+            assert!(model.accepts_system_messages(), "{api}");
+        }
+        for api in [
+            "google-generative-ai",
+            "google-vertex",
+            "bedrock-converse-stream",
+            "cursor-agent",
+            "pi-messages",
+        ] {
+            model.api = api.into();
+            assert!(!model.accepts_system_messages(), "{api}");
+        }
+        // The catalog's spelling of the flag.
+        let compat: OpenAICompat =
+            serde_json::from_str(r#"{"supportsMidConvoSystemMessages": true}"#).unwrap();
+        assert_eq!(compat.supports_mid_convo_system_messages, Some(true));
+        let overlaid = OpenAICompat::default().overlay(compat);
+        assert_eq!(overlaid.supports_mid_convo_system_messages, Some(true));
     }
 
     #[test]

@@ -35,6 +35,7 @@ pub fn estimate_message_tokens(message: &AgentMessage) -> u64 {
             })
             .sum::<usize>()
             .to_string(),
+        AgentMessage::System(s) => s.content.clone(),
         AgentMessage::BashExecution(b) => (b.command.len() + b.output.len()).to_string(),
         AgentMessage::Custom(c) => c.content.as_text(),
         AgentMessage::BranchSummary(b) => b.summary.clone(),
@@ -136,6 +137,9 @@ pub fn serialize_conversation(messages: &[Message]) -> String {
                 };
                 out.push_str(&format!("[Tool result]: {capped}\n"));
             }
+            // What the harness told the model is not part of what was
+            // said and done; the session says again what still holds.
+            Message::System(_) => {}
         }
     }
     out
@@ -324,6 +328,7 @@ pub async fn generate_summary(
         openai_responses_input: None,
         messages: vec![Message::User(super_ai::UserMessage {
             content: UserContent::Text(prompt),
+            typed: None,
             timestamp: super_ai::now_ms(),
         })],
         tools: vec![],

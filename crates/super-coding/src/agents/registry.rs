@@ -1262,6 +1262,7 @@ fn first_message(agent_type: &AgentType, prompt: &str) -> AgentMessage {
             ContentBlock::text(agent_type.instructions.clone()),
             ContentBlock::text(prompt),
         ]),
+        typed: None,
         timestamp: super_ai::now_ms(),
     })
 }
