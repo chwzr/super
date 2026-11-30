@@ -1023,6 +1023,19 @@ impl AgentSession {
             && self.settings.lock().unwrap().subagents.enabled
     }
 
+    /// The model the `subagentModel` setting names for agents whose call and
+    /// type name none; `None` when it is unset, empty or `inherit`, which
+    /// all mean this session's model.
+    pub fn subagent_model(&self) -> Option<String> {
+        let settings = self.settings.lock().unwrap();
+        settings
+            .subagent_model
+            .as_deref()
+            .map(str::trim)
+            .filter(|pattern| !pattern.is_empty() && *pattern != "inherit")
+            .map(str::to_string)
+    }
+
     /// Dynamic workflows are built on child agents, so they need subagents on
     /// as well as their own setting.
     pub fn workflows_enabled(&self) -> bool {
@@ -2581,6 +2594,12 @@ impl AgentSession {
                 .registry()
                 .resolve(pattern, None)
                 .with_context(|| format!("no model matches subagent model '{pattern}'"))?,
+            // A workflow's agent that names no model runs on the one the
+            // `subagentModel` setting names, as an agent the model starts
+            // does; a job runs the user's own prompt, on this session's.
+            None if matches!(spec.origin, crate::agents::AgentOrigin::Workflow { .. }) => {
+                crate::agents::registry::default_model(self)?
+            }
             None => (self.model(), None),
         };
         let thinking = match spec.effort {

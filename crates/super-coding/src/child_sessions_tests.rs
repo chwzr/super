@@ -9,7 +9,8 @@
 #![cfg_attr(not(unix), allow(unused_imports, dead_code))]
 
 use crate::agent_tools_tests::{
-    core_tools, lanes, last_tool_result, notice_text, queued, request, settings, texts, user_text,
+    core_tools, lanes, last_tool_result, notice_text, queued, request, settings, texts,
+    thinking_model, user_text,
 };
 use crate::agents::registry::AGENT_RUN_ENTRY;
 use crate::agents::tools::agent_tools;
@@ -17,6 +18,7 @@ use crate::agents::{AgentObserver, AgentRegistry};
 use crate::background_tests::{eventually, model, text, tool_call};
 use crate::session::manager::{SUBAGENT_ENTRY, SessionManager, agents_dir};
 use crate::session_runner::{AgentSession, SessionEvent};
+use crate::settings::Settings;
 use crate::tasks::TaskStatus;
 use serde_json::json;
 use std::path::{Path, PathBuf};
@@ -33,11 +35,21 @@ fn main_session(
     stream: StreamFn,
     tools: Vec<DynTool>,
 ) -> Arc<AgentSession> {
+    main_session_on(settings(), manager, stream, tools)
+}
+
+/// [`main_session`] with `settings`.
+fn main_session_on(
+    settings: Settings,
+    manager: SessionManager,
+    stream: StreamFn,
+    tools: Vec<DynTool>,
+) -> Arc<AgentSession> {
     let session = AgentSession::new(
         manager,
         tools,
         Registry::from_builtin(),
-        settings(),
+        settings,
         "main prompt".into(),
         model(),
         ThinkingLevel::Off,
@@ -369,6 +381,55 @@ async fn a_stored_agent_whose_type_or_model_is_gone_is_not_resumed_as_something_
         2,
         "no run started"
     );
+}
+
+/// A job runs the user's own prompt: its child runs on the session's model
+/// while `subagentModel` names another.
+#[tokio::test]
+async fn a_jobs_child_runs_on_the_sessions_model_whatever_the_subagent_model_is() {
+    use crate::iterative::JobKind;
+    let directory = tempfile::tempdir().unwrap();
+    let thinking = thinking_model();
+    let models: Arc<Mutex<Vec<String>>> = Arc::default();
+    let record = models.clone();
+    let stream: StreamFn = Arc::new(move |model, _, _| {
+        record.lock().unwrap().push(model.id.clone());
+        let mut message = super_ai::AssistantMessage::empty("fake", "fake", "fake");
+        message
+            .content
+            .push(super_ai::ContentBlock::text("progress\n[continue]"));
+        message.stop_reason = super_ai::StopReason::Stop;
+        let (sink, stream) = super_ai::EventStream::channel();
+        sink.send(super_ai::AssistantEvent::Start {
+            partial: message.clone(),
+        });
+        sink.done(message);
+        stream
+    });
+    let session = main_session_on(
+        Settings {
+            subagent_model: Some(format!("{}/{}", thinking.provider, thinking.id)),
+            ..settings()
+        },
+        SessionManager::in_memory(directory.path()),
+        stream,
+        Vec::new(),
+    );
+    let job = session
+        .iterative_jobs()
+        .unwrap()
+        .start(JobKind::Loop, "finish it", Some(2), None)
+        .unwrap();
+    let mut updates = job.subscribe();
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while !job.snapshot().status.is_finished() {
+            updates.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    let models = models.lock().unwrap().clone();
+    assert_eq!(models, ["scripted", "scripted"]);
 }
 
 #[tokio::test]

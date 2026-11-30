@@ -344,6 +344,12 @@ pub struct Settings {
     /// Only the user's own settings file decides the mode.
     pub mode: Mode,
     pub subagents: SubagentSettings,
+    /// The model an agent runs on when neither its call nor its type's
+    /// definition names one, written as for `--model`: `provider/id`, an id
+    /// or a part of a name, with `:<level>` after it for a thinking level.
+    /// Unset, or `inherit`, is the model of the session that starts the
+    /// agent. A fork always runs on that session's model.
+    pub subagent_model: Option<String>,
     pub workflows: WorkflowSettings,
     pub worktree: WorktreeSettings,
     pub steering_mode: QueueMode,
@@ -833,6 +839,31 @@ mod tests {
         assert_eq!(WorkflowSize::Medium.target_agents(), Some(15));
         assert_eq!(WorkflowSize::Large.target_agents(), Some(50));
         assert_eq!(WorkflowSize::Unrestricted.target_agents(), None);
+    }
+
+    #[test]
+    fn the_agent_settings_are_off_and_unset_until_the_settings_say_otherwise() {
+        let settings = Settings::default();
+        assert_eq!(settings.subagent_model, None);
+        let value = serde_json::to_value(&settings).unwrap();
+        assert_eq!(value["subagentModel"], Value::Null);
+
+        let loaded: Settings =
+            serde_json::from_value(json!({"subagentModel": "openai/gpt-test"})).unwrap();
+        assert_eq!(loaded.subagent_model.as_deref(), Some("openai/gpt-test"));
+        let saved = serde_json::to_value(&loaded).unwrap();
+        assert_eq!(saved["subagentModel"], "openai/gpt-test");
+    }
+
+    #[test]
+    fn a_project_may_choose_the_subagent_model() {
+        let settings = merged_settings(
+            json!({"subagentModel": "mine"}),
+            Some(json!({"subagentModel": "theirs"})),
+        );
+        assert_eq!(settings.subagent_model.as_deref(), Some("theirs"));
+        let settings = merged_settings(json!({"subagentModel": "mine"}), Some(json!({})));
+        assert_eq!(settings.subagent_model.as_deref(), Some("mine"));
     }
 
     #[test]

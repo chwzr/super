@@ -1189,9 +1189,12 @@ fn find_type<'a>(types: &'a [AgentType], name: Option<&str>) -> anyhow::Result<&
     )
 }
 
-/// The model and thinking level the agent runs on: the call's, else its
-/// type's, else the parent's. A fork always runs on the parent's, whatever
-/// its call says.
+/// The model and thinking level the agent runs on. The model is the call's,
+/// else its type's, else the one the `subagentModel` setting names, else the
+/// parent's; `inherit` in the call or in the type's definition is the
+/// parent's. The level is the call's, else its type's, else the one the
+/// model's name carries, else the parent's. A fork always runs on the
+/// parent's model and level, whatever its call says.
 fn choose_model(
     owner: &AgentSession,
     agent_type: &AgentType,
@@ -1200,21 +1203,23 @@ fn choose_model(
     if agent_type.is_fork() {
         return Ok((owner.model(), owner.thinking_level()));
     }
-    let pattern = request
-        .model
-        .as_deref()
-        .or(agent_type.model.as_deref())
-        .map(str::trim)
-        .filter(|pattern| !pattern.is_empty() && *pattern != "inherit");
-    let (model, suggested) = match pattern {
-        Some(pattern) => owner.registry().resolve(pattern, None).with_context(|| {
+    let named = |value: &Option<String>| {
+        value
+            .as_deref()
+            .map(str::trim)
+            .filter(|pattern| !pattern.is_empty())
+            .map(str::to_string)
+    };
+    let (model, suggested) = match named(&request.model).or_else(|| named(&agent_type.model)) {
+        Some(pattern) if pattern == "inherit" => (owner.model(), None),
+        Some(pattern) => owner.registry().resolve(&pattern, None).with_context(|| {
             let current = owner.model();
             format!(
                 "No model of the registry matches '{pattern}'; give one it has, such as {}/{}.",
                 current.provider, current.id
             )
         })?,
-        None => (owner.model(), None),
+        None => default_model(owner)?,
     };
     let effort = request
         .effort
@@ -1245,6 +1250,22 @@ fn choose_model(
         None => suggested.unwrap_or_else(|| owner.thinking_level()),
     };
     Ok((model, thinking))
+}
+
+/// The model of an agent whose call and type name none, with the thinking
+/// level its name carries: the one the `subagentModel` setting of `owner`
+/// names, else `owner`'s own.
+pub(crate) fn default_model(
+    owner: &AgentSession,
+) -> anyhow::Result<(Model, Option<ThinkingLevel>)> {
+    let Some(pattern) = owner.subagent_model() else {
+        return Ok((owner.model(), None));
+    };
+    owner.registry().resolve(&pattern, None).with_context(|| {
+        format!(
+            "The setting subagentModel names '{pattern}', and no model of the registry matches it; correct the setting, or give a model for this agent."
+        )
+    })
 }
 
 /// The message an agent starts with: the prompt, and for a fork the fork's

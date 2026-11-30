@@ -237,6 +237,14 @@ fn fixture_with(
     tools: impl FnOnce(&Path) -> Vec<DynTool>,
     script: Vec<(&str, Vec<Option<AssistantMessage>>)>,
 ) -> Fixture {
+    fixture_on(settings(), tools, script)
+}
+
+fn fixture_on(
+    settings: Settings,
+    tools: impl FnOnce(&Path) -> Vec<DynTool>,
+    script: Vec<(&str, Vec<Option<AssistantMessage>>)>,
+) -> Fixture {
     let directory = tempfile::tempdir().unwrap();
     let manager =
         SessionManager::create(directory.path(), Some(directory.path().join("sessions"))).unwrap();
@@ -254,7 +262,7 @@ fn fixture_with(
         manager,
         base,
         Registry::from_builtin(),
-        settings(),
+        settings,
         "main prompt".into(),
         model(),
         ThinkingLevel::Off,
@@ -855,7 +863,7 @@ async fn a_fork_starts_with_an_exact_copy_of_the_conversation_on_the_parent_mode
 }
 
 /// A built-in model that thinks at some levels and not at `max`.
-fn thinking_model() -> Model {
+pub(crate) fn thinking_model() -> Model {
     Registry::from_builtin()
         .all()
         .iter()
@@ -1775,6 +1783,184 @@ fn the_agent_tools_have_the_interface_schemas_and_placeholder_descriptions() {
     assert_eq!(
         send["properties"]["to"]["allOf"].as_array().unwrap().len(),
         2
+    );
+}
+
+/// The `subagentModel` setting names the model of an agent whose call and
+/// type name none. `inherit` is the model of the session that starts the
+/// agent, and a fork always runs on that.
+#[tokio::test]
+async fn an_agent_that_names_no_model_runs_on_the_subagent_model_of_the_settings() {
+    let thinking = thinking_model();
+    let other = Registry::from_builtin()
+        .all()
+        .iter()
+        .find(|known| known.id != thinking.id)
+        .expect("a second built-in model")
+        .clone();
+    let named = |model: &Model| format!("{}/{}", model.provider, model.id);
+    let level = thinking
+        .supported_thinking_levels()
+        .into_iter()
+        .find(|level| *level != ThinkingLevel::Off)
+        .unwrap();
+    let with_model = |pattern: &str| Settings {
+        subagent_model: Some(pattern.to_string()),
+        ..settings()
+    };
+    let lanes = [
+        "plain",
+        "own",
+        "typed",
+        "call inherits",
+        "type inherits",
+        "fork",
+        "level",
+        "unset",
+        "inherit",
+        "blank",
+        "broken own",
+    ];
+    let fixture = fixture_on(
+        with_model(&named(&thinking)),
+        |_| Vec::new(),
+        lanes
+            .iter()
+            .map(|lane| (*lane, vec![Some(text("ok"))]))
+            .collect(),
+    );
+    let session = fixture.session.clone();
+    let folder = fixture.directory.path().join("agents");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(
+        folder.join("modelled.md"),
+        format!(
+            "---\nname: modelled\nmodel: {}\n---\nWork.\n",
+            named(&other)
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        folder.join("inheriting.md"),
+        "---\nname: inheriting\nmodel: inherit\n---\nWork.\n",
+    )
+    .unwrap();
+    session.set_agent_resources(AgentResources {
+        definitions: crate::agents::types::discover_in(Some(&folder), None),
+        ..Default::default()
+    });
+    // The model the agent of a request ran on, by the lane of its prompt.
+    let ran_on = |request: AgentRequest| {
+        let fixture = &fixture;
+        async move {
+            let lane = request.prompt.clone();
+            fixture
+                .registry()
+                .start(request, "call", CancellationToken::new())
+                .await
+                .unwrap();
+            fixture.seen.of(&lane)[0].model.clone()
+        }
+    };
+
+    // Neither the call nor the type names one: the setting's.
+    assert_eq!(ran_on(request("Plain", "plain", false)).await, thinking.id);
+    // The call's own model comes first, then the type's.
+    assert_eq!(
+        ran_on(AgentRequest {
+            model: Some(named(&other)),
+            ..request("Own", "own", false)
+        })
+        .await,
+        other.id
+    );
+    assert_eq!(
+        ran_on(AgentRequest {
+            agent_type: Some("modelled".into()),
+            ..request("Typed", "typed", false)
+        })
+        .await,
+        other.id
+    );
+    // `inherit`, in the call or the type, is the session's own model.
+    assert_eq!(
+        ran_on(AgentRequest {
+            model: Some("inherit".into()),
+            ..request("Inherits", "call inherits", false)
+        })
+        .await,
+        "scripted"
+    );
+    assert_eq!(
+        ran_on(AgentRequest {
+            agent_type: Some("inheriting".into()),
+            ..request("Inherits", "type inherits", false)
+        })
+        .await,
+        "scripted"
+    );
+    // A fork runs on the session's model whatever the setting says.
+    fixture
+        .registry()
+        .start(
+            AgentRequest {
+                agent_type: Some("fork".into()),
+                ..request("Fork", "fork task", false)
+            },
+            "call",
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(fixture.seen.of("fork")[0].model, "scripted");
+
+    // A thinking level after the model's name is the agent's level.
+    session.update_settings(with_model(&format!(
+        "{}:{}",
+        named(&thinking),
+        level.as_str()
+    )));
+    assert_eq!(ran_on(request("Level", "level", false)).await, thinking.id);
+    let agent = fixture.registry().list().pop().unwrap();
+    assert_eq!(
+        fixture
+            .registry()
+            .session_of(&agent.id)
+            .unwrap()
+            .thinking_level(),
+        level
+    );
+
+    // Unset, `inherit` and an empty value all mean the session's model.
+    session.update_settings(settings());
+    assert_eq!(session.subagent_model(), None);
+    assert_eq!(ran_on(request("Unset", "unset", false)).await, "scripted");
+    session.update_settings(with_model("inherit"));
+    assert_eq!(session.subagent_model(), None);
+    assert_eq!(
+        ran_on(request("Inherit", "inherit", false)).await,
+        "scripted"
+    );
+    session.update_settings(with_model("  "));
+    assert_eq!(session.subagent_model(), None);
+    assert_eq!(ran_on(request("Blank", "blank", false)).await, "scripted");
+
+    // A setting that names no model fails the call that would need it, and
+    // a call with a model of its own works.
+    session.update_settings(with_model("no-such-model-xyz"));
+    let agents = fixture.registry().list().len();
+    assert_eq!(
+        refusal(&fixture, request("Broken", "broken", false)).await,
+        "The setting subagentModel names 'no-such-model-xyz', and no model of the registry matches it; correct the setting, or give a model for this agent."
+    );
+    assert_eq!(fixture.registry().list().len(), agents);
+    assert_eq!(
+        ran_on(AgentRequest {
+            model: Some(named(&other)),
+            ..request("Own", "broken own", false)
+        })
+        .await,
+        other.id
     );
 }
 

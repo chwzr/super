@@ -10,7 +10,7 @@
 
 use crate::agent_tools_tests::{
     Seen, core_tools, lanes, last_tool_result, notice_header, notice_text, queued, settings,
-    system_texts, texts, user_text,
+    system_texts, texts, thinking_model, user_text,
 };
 use crate::background_tests::{eventually, model, model_without_system_messages, text, tool_call};
 use crate::session::manager::{SessionManager, workflows_dir};
@@ -1071,6 +1071,60 @@ async fn a_workflow_runs_in_the_background_and_its_notice_carries_the_answer() {
         workflows_dir(&fixture.session_file())
             .join(format!("{}.journal.jsonl", run.run_id))
             .is_file()
+    );
+}
+
+/// A workflow's agent that names no model runs on the model the
+/// `subagentModel` setting names, as an agent the model starts does; one
+/// that names a model runs on that.
+#[tokio::test]
+async fn a_workflows_agent_that_names_no_model_runs_on_the_subagent_model() {
+    let thinking = thinking_model();
+    let other = Registry::from_builtin()
+        .all()
+        .iter()
+        .find(|known| known.id != thinking.id)
+        .expect("a second built-in model")
+        .clone();
+    let script = format!(
+        "export const meta = {{ name: 'models', description: 'Two models' }}\n\
+         const a = await agent('plain agent')\n\
+         const b = await agent('own agent', {{model: '{}/{}'}})\n\
+         return `${{a}} and ${{b}}`\n",
+        other.provider, other.id
+    );
+    let fixture = fixture_with(
+        Settings {
+            subagent_model: Some(format!("{}/{}", thinking.provider, thinking.id)),
+            ..settings()
+        },
+        vec![
+            (
+                "main",
+                vec![
+                    Some(tool_call("w1", "Workflow", json!({"script": script}))),
+                    Some(text("started it")),
+                    Some(text("got the answer")),
+                ],
+            ),
+            ("plain agent", vec![Some(text("one"))]),
+            ("own agent", vec![Some(text("two"))]),
+        ],
+    );
+    let session = fixture.session.clone();
+    session.prompt(vec![AgentMessage::user("main")]).await;
+    session.wait_for_background_work().await;
+    assert_eq!(fixture.latest_run().snapshot().status, RunStatus::Completed);
+    assert!(last_notice(&fixture.seen).contains("<result>one and two"));
+    assert_eq!(fixture.seen.of("plain agent")[0].model, thinking.id);
+    assert_eq!(fixture.seen.of("own agent")[0].model, other.id);
+    // The session itself keeps its model.
+    assert!(
+        fixture
+            .seen
+            .of("main")
+            .iter()
+            .all(|request| request.model == "scripted")
     );
 }
 
