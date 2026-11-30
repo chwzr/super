@@ -44,6 +44,12 @@ const STATEMENT: usize = 8;
 const WORD: usize = 2;
 const TEXT_PER_STEP: usize = 32;
 
+/// The steps of one copy of `variables`, or of one look through all of
+/// them.
+pub(crate) fn copy_cost(variables: &Variables) -> usize {
+    1 + variables.len() + variables.text_length() / TEXT_PER_STEP
+}
+
 /// The walk over one line: what it collects, and what it counts on the way.
 pub(crate) struct Walk<'source> {
     pub(crate) source: &'source str,
@@ -186,9 +192,9 @@ impl<'source> Walk<'source> {
 
     /// A copy of `variables` for a part of the line that works on its own:
     /// a branch, a body, a stage of a pipeline, a nested command. Costs a
-    /// step for each variable.
+    /// step for each variable, and for its text like the text of a word.
     pub(crate) fn copy(&self, variables: &Variables) -> Result<Variables, Refused> {
-        self.spend(1 + variables.len())?;
+        self.spend(copy_cost(variables))?;
         Ok(variables.clone())
     }
 
@@ -452,6 +458,10 @@ mod tests {
         let walk = Walk::new("ls", testing::HOME);
         assert_eq!(walk.copy(&variables), Ok(variables.clone()));
         assert_eq!(walk.steps_counted(), 4);
+        // A long value costs as much as a word of its length.
+        variables.set("d", "a".repeat(10 * TEXT_PER_STEP - 3));
+        assert_eq!(walk.copy(&variables), Ok(variables.clone()));
+        assert_eq!(walk.steps_counted(), 4 + 5 + 10);
         walk.count(MAX_STEPS);
         assert_eq!(walk.copy(&variables), Err(Refused));
     }

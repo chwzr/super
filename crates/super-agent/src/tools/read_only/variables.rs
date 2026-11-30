@@ -213,6 +213,11 @@ impl Variables {
         self.values.len()
     }
 
+    /// How long the values of all names are together, in bytes.
+    pub(crate) fn text_length(&self) -> usize {
+        self.values.values().map(String::len).sum()
+    }
+
     /// The names the line has set so far.
     pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
         self.values.keys().map(String::as_str)

@@ -696,9 +696,17 @@ mod tests {
                 commands: 0,
             })
         );
+        // A value the line makes longer and longer is copied for every
+        // stage of every pipeline.
+        let grown = format!(
+            "x={};x+=\"$x\";x+=\"$x\";x+=\"$x\";{}ls",
+            "a".repeat(4_000),
+            "ls|ls;".repeat(900)
+        );
+        assert!(!read_only(&grown));
         // The walk stops when the steps are used up, not at the end of
         // the line.
-        for line in [&loops, &lists] {
+        for line in [&loops, &lists, &grown] {
             assert!(line.len() <= MAX_LENGTH);
             let steps = walk::testing::steps(line);
             assert!(

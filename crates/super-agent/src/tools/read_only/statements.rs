@@ -11,7 +11,7 @@ use super::names::{SHELL_OWNED, changes_loading};
 use super::record::{Command, Refused};
 use super::tree::children;
 use super::variables::{Variables, unsafe_number};
-use super::walk::Walk;
+use super::walk::{Walk, copy_cost};
 
 /// The tokens between the statements of a line, a list and a pipeline. The
 /// grammar gives no token for a line break: two statements on two lines
@@ -137,10 +137,10 @@ impl Walk<'_> {
         let parts = children(node);
         let pipeline = node.kind() == "pipeline";
         let passes_on = and_chain && passes_the_chain_on(node.kind(), &parts);
-        // Each copy of the variables costs a step for each of them.
-        let copy = 1 + variables.len();
         let mut seen = Seen::at_the_start(pipeline, &parts, variables);
-        self.spend(copy * usize::from(seen.entry.is_some() || seen.current.is_some()))?;
+        if seen.entry.is_some() || seen.current.is_some() {
+            self.spend(copy_cost(variables))?;
+        }
         let first = self.commands.len();
         let mut follows_a_statement = false;
         for part in parts {
@@ -158,12 +158,12 @@ impl Walk<'_> {
                 "||" => {
                     // The names are noted, copied, compared, and marked
                     // when the list goes on.
-                    self.spend(4 * copy)?;
+                    self.spend(4 * copy_cost(variables))?;
                     seen.branch_off(variables, self.dry_walks == 0);
                 }
                 "|" | "|&" | "&" => {
                     self.background_seen |= kind == "&";
-                    self.spend(copy)?;
+                    self.spend(copy_cost(variables))?;
                     seen.start_over(variables);
                 }
                 _ => {
