@@ -228,6 +228,12 @@ impl Interp {
             self.state.register_agent(index, label, prompt);
             self.state
                 .agent_finished(index, AgentStatus::Reused, Some(summarize(&value)), None, 0);
+            // A call that runs an agent waits for it, and the calls beside
+            // it in a `parallel` or a `pipeline` take their positions
+            // meanwhile. A reused call steps aside once too, so that the
+            // resumed run gives out its positions in the order of the run
+            // it resumes and not one item after the other.
+            tokio::task::yield_now().await;
             return Ok(Value::from_json(&value));
         }
         if let Ok(mut journal) = self.journal.lock() {

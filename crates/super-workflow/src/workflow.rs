@@ -1015,6 +1015,73 @@ mod tests {
         assert_eq!(changes[0], "from 1 forgotten");
     }
 
+    /// In a `pipeline` the calls of one stage take their positions while
+    /// the agents of the stage before work, so the first run numbers the
+    /// first stage of every item before any second stage. A reused call
+    /// answers at once; it still steps aside once, so the resumed run
+    /// numbers its calls the same way and reuses all of them.
+    #[tokio::test]
+    async fn a_resumed_pipeline_gives_out_its_positions_in_the_order_of_the_first_run() {
+        /// Works for one step of the run before it answers, as an agent
+        /// that waits for a model does.
+        #[derive(Default)]
+        struct WaitingRunner {
+            prompts: Mutex<Vec<String>>,
+        }
+
+        #[async_trait::async_trait]
+        impl AgentRunner for WaitingRunner {
+            async fn run_agent(
+                &self,
+                request: AgentRequest,
+                _cancel: CancellationToken,
+            ) -> AgentOutcome {
+                self.prompts.lock().unwrap().push(request.prompt.clone());
+                tokio::task::yield_now().await;
+                AgentOutcome::Done(Json::String(format!("answer to {}", request.prompt)))
+            }
+        }
+
+        let source = script(
+            "return await pipeline(['a', 'b', 'c'],\n\
+             item => agent(`review ${item}`),\n\
+             review => agent(`verify ${review}`),\n\
+             )",
+        );
+        let run = |journal: Journal| {
+            let runner = Arc::new(WaitingRunner::default());
+            let workflow = Workflow::with_journal(
+                Script::parse(&source).unwrap(),
+                Json::Null,
+                "/repo".into(),
+                runner.clone(),
+                Limits::default(),
+                journal,
+            );
+            async move {
+                let result = workflow.run().await.unwrap();
+                let prompts = runner.prompts.lock().unwrap().clone();
+                (result, prompts, workflow.journal())
+            }
+        };
+        let (first, prompts, journal) = run(Journal::default()).await;
+        assert_eq!(prompts.len(), 6);
+        let positions: Vec<&str> = journal
+            .completed()
+            .into_iter()
+            .map(|(_, prompt, _)| prompt)
+            .collect();
+        assert_eq!(
+            positions[..3],
+            ["review a", "review b", "review c"],
+            "the first stage of every item comes first"
+        );
+
+        let (again, prompts, _) = run(journal.clone()).await;
+        assert_eq!(again, first);
+        assert!(prompts.is_empty(), "nothing runs again: {prompts:?}");
+    }
+
     #[tokio::test]
     async fn an_unchanged_relaunch_starts_no_agents_at_all() {
         let source = script("const a = await agent('one')\nreturn a");
