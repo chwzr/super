@@ -408,7 +408,7 @@ PowerShell Syntax Notes:
    - Variables use $ prefix: $myVar = "value"
    - Escape character is backtick (`), not backslash
    - Use Verb-Noun cmdlet naming: Get-ChildItem, Set-Location, New-Item, Remove-Item
-   - Common aliases: ls (Get-ChildItem), cd (Set-Location), cat (Get-Content), rm (Remove-Item)
+   - Common aliases: cd (Set-Location); on Windows also ls (Get-ChildItem), cat (Get-Content), rm (Remove-Item)
    - Pipe operator | works similarly to bash but passes objects, not text
    - Use Select-Object, Where-Object, ForEach-Object for filtering and transformation
    - String interpolation: "Hello $name" or "Hello $($obj.Property)"
