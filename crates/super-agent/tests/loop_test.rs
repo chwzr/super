@@ -1423,9 +1423,11 @@ async fn a_tool_is_not_asked_when_every_call_of_the_run_runs_alone() {
 }
 
 /// A tool that runs together with others and makes the file `marker` in
-/// its folder.
+/// its folder. Only the tests with Bash calls use it, and they run on Unix.
+#[cfg(unix)]
 struct MarkerTool(std::path::PathBuf);
 
+#[cfg(unix)]
 #[async_trait::async_trait]
 impl AgentTool for MarkerTool {
     fn name(&self) -> &str {
@@ -1453,6 +1455,9 @@ impl AgentTool for MarkerTool {
     }
 }
 
+/// The id, the error mark and the text of every tool result, for the tests
+/// with Bash calls, which run on Unix.
+#[cfg(unix)]
 fn result_texts(messages: &[AgentMessage]) -> Vec<(String, bool, String)> {
     messages
         .iter()
