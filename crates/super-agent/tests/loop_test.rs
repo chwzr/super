@@ -345,6 +345,7 @@ async fn prepare_next_turn_replaces_context_before_the_next_request() {
                     super_ai::Message::User(user) => user.content.as_text(),
                     super_ai::Message::Assistant(assistant) => assistant.text(),
                     super_ai::Message::ToolResult(result) => result.tool_name.clone(),
+                    super_ai::Message::System(system) => system.content.clone(),
                 })
                 .collect(),
         );
@@ -739,6 +740,97 @@ async fn invalid_arguments_rejected_by_schema() {
     assert!(tr.is_error);
 }
 
+/// A tool that takes a parameter it does not show the model.
+struct HiddenParameterTool {
+    seen: Mutex<Vec<Value>>,
+}
+
+#[async_trait::async_trait]
+impl AgentTool for HiddenParameterTool {
+    fn name(&self) -> &str {
+        "hidden"
+    }
+
+    fn description(&self) -> String {
+        "a tool with a parameter it does not show".into()
+    }
+
+    fn parameters(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {"value": {"type": "string"}},
+            "additionalProperties": false,
+        })
+    }
+
+    fn accepted_parameters(&self) -> Value {
+        let mut schema = self.parameters();
+        schema["properties"]["extra"] = json!({"type": "string"});
+        schema
+    }
+
+    async fn execute(
+        &self,
+        _id: &str,
+        args: Value,
+        _cancel: CancellationToken,
+        _on_update: Option<ToolUpdateSink>,
+    ) -> anyhow::Result<ToolResult> {
+        self.seen.lock().unwrap().push(args);
+        Ok(ToolResult::text("taken"))
+    }
+}
+
+/// A call is checked against the schema the tool accepts, which may hold a
+/// parameter the schema the model is shown leaves out.
+#[tokio::test]
+async fn arguments_are_checked_against_what_the_tool_accepts() {
+    let tool = Arc::new(HiddenParameterTool {
+        seen: Mutex::new(Vec::new()),
+    });
+    assert!(
+        tool.to_def().parameters["properties"]
+            .get("extra")
+            .is_none()
+    );
+    let config = scripted_config(vec![
+        assistant_tool_call(
+            "hidden",
+            json!({"value": "a", "extra": "b"}),
+            StopReason::ToolUse,
+        ),
+        assistant_tool_call(
+            "hidden",
+            json!({"value": "a", "other": "c"}),
+            StopReason::ToolUse,
+        ),
+        assistant_text("ok", StopReason::Stop),
+    ]);
+    let messages = run_agent_loop(
+        vec![AgentMessage::user("go")],
+        AgentContext {
+            tools: vec![tool.clone()],
+            ..Default::default()
+        },
+        config,
+        CancellationToken::new(),
+        Arc::new(|_| {}),
+    )
+    .await;
+    assert_eq!(
+        *tool.seen.lock().unwrap(),
+        [json!({"value": "a", "extra": "b"})]
+    );
+    let results: Vec<bool> = messages
+        .iter()
+        .filter_map(|message| match message {
+            AgentMessage::ToolResult(result) => Some(result.is_error),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results, [false, true]);
+}
+
 #[tokio::test]
 async fn parallel_tool_limit_applies_backpressure_and_keeps_result_order() {
     let tool = Arc::new(MeasuredTool::new(Duration::from_millis(1)));
@@ -877,4 +969,634 @@ async fn benchmark_performance_200_tool_calls() {
             &format!("10-20ms_tool_peak_active={}", tool.peak()),
         );
     }
+}
+
+/// A tool that runs alone and notes what the `measured` calls had done when
+/// it started and when it ended.
+struct AloneTool {
+    measured: Arc<MeasuredTool>,
+    seen: Mutex<Vec<(usize, usize)>>,
+}
+
+#[async_trait::async_trait]
+impl AgentTool for AloneTool {
+    fn name(&self) -> &str {
+        "alone"
+    }
+
+    fn description(&self) -> String {
+        "a tool that runs alone".into()
+    }
+
+    fn parameters(&self) -> Value {
+        json!({"type": "object"})
+    }
+
+    fn execution_mode(&self) -> super_agent::ExecutionMode {
+        super_agent::ExecutionMode::Sequential
+    }
+
+    async fn execute(
+        &self,
+        _id: &str,
+        _args: Value,
+        _cancel: CancellationToken,
+        _on_update: Option<ToolUpdateSink>,
+    ) -> anyhow::Result<ToolResult> {
+        let note = |seen: &Mutex<Vec<(usize, usize)>>| {
+            seen.lock().unwrap().push((
+                self.measured.calls.load(Ordering::SeqCst),
+                self.measured.active.load(Ordering::SeqCst),
+            ))
+        };
+        note(&self.seen);
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        note(&self.seen);
+        Ok(ToolResult::text("alone"))
+    }
+}
+
+fn call(id: &str, name: &str, args: Value) -> ContentBlock {
+    ContentBlock::ToolCall(ToolCall {
+        id: id.to_string(),
+        name: name.to_string(),
+        arguments: args,
+        thought_signature: None,
+    })
+}
+
+fn answer(calls: Vec<ContentBlock>) -> AssistantMessage {
+    let mut message = AssistantMessage::empty("fake", "fake", "fake-model");
+    message.content = calls;
+    message.stop_reason = StopReason::ToolUse;
+    message
+}
+
+#[tokio::test]
+async fn a_call_that_runs_alone_keeps_its_place_among_the_calls_of_one_answer() {
+    let measured = Arc::new(MeasuredTool::new(Duration::from_millis(20)));
+    let alone = Arc::new(AloneTool {
+        measured: measured.clone(),
+        seen: Mutex::new(Vec::new()),
+    });
+    let config = scripted_config(vec![
+        answer(vec![
+            call("m0", "measured", json!({"value": "0"})),
+            call("m1", "measured", json!({"value": "1"})),
+            call("a", "alone", json!({})),
+            call("m2", "measured", json!({"value": "2"})),
+        ]),
+        assistant_text("done", StopReason::Stop),
+    ]);
+    let messages = run_agent_loop(
+        vec![AgentMessage::user("go")],
+        AgentContext {
+            tools: vec![measured.clone(), alone.clone()],
+            ..Default::default()
+        },
+        config,
+        CancellationToken::new(),
+        Arc::new(|_| {}),
+    )
+    .await;
+
+    // The two calls before it run together and have ended when it starts;
+    // the call after it starts only once it has ended.
+    assert_eq!(measured.peak(), 2);
+    assert_eq!(*alone.seen.lock().unwrap(), vec![(2, 0), (2, 0)]);
+    assert_eq!(measured.calls.load(Ordering::SeqCst), 3);
+    let ids = messages
+        .iter()
+        .filter_map(|message| match message {
+            AgentMessage::ToolResult(result) => Some(result.tool_call_id.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["m0", "m1", "a", "m2"]);
+}
+
+#[tokio::test]
+async fn the_file_and_shell_tools_run_in_the_order_of_the_answer() {
+    use super_agent::tools::{bash::BashTool, edit::EditTool, read::ReadTool, write::WriteTool};
+    use super_agent::{DynTool, ExecutionMode, ToolSession};
+
+    let dir = tempfile::tempdir().unwrap();
+    // The path goes into a shell command, which takes no `\\?\` path.
+    let cwd =
+        super_agent::tools::path::without_verbatim_prefix(&dir.path().canonicalize().unwrap());
+    let file = cwd.join("p.txt");
+    std::fs::write(&file, "one\n").unwrap();
+    let session = ToolSession::new();
+    let bind = |tool: DynTool| tool.for_session(&session).unwrap();
+    let tools: Vec<DynTool> = vec![
+        bind(Arc::new(ReadTool::new(cwd.clone()))),
+        bind(Arc::new(WriteTool::new(cwd.clone()))),
+        bind(Arc::new(EditTool::new(cwd.clone()))),
+        bind(Arc::new(BashTool::new(cwd.clone()))),
+    ];
+    let modes: Vec<(String, ExecutionMode)> = tools
+        .iter()
+        .map(|tool| (tool.name().to_string(), tool.execution_mode()))
+        .collect();
+    assert_eq!(
+        modes,
+        [
+            ("Read".to_string(), ExecutionMode::Parallel),
+            ("Write".to_string(), ExecutionMode::Sequential),
+            ("Edit".to_string(), ExecutionMode::Sequential),
+            ("Bash".to_string(), ExecutionMode::Sequential),
+        ]
+    );
+
+    let path = file.display().to_string();
+    let later = cwd.join("later.txt").display().to_string();
+    let config = scripted_config(vec![
+        answer(vec![
+            call("r", "Read", json!({"file_path": path})),
+            call("w", "Write", json!({"file_path": path, "content": "two\n"})),
+            call(
+                "e",
+                "Edit",
+                json!({"file_path": path, "old_string": "two", "new_string": "three"}),
+            ),
+            call(
+                "b",
+                "Bash",
+                json!({"command": format!("sleep 0.3; printf late > '{later}'")}),
+            ),
+            call("r2", "Read", json!({"file_path": later})),
+        ]),
+        assistant_text("done", StopReason::Stop),
+    ]);
+    let messages = run_agent_loop(
+        vec![AgentMessage::user("go")],
+        AgentContext {
+            tools,
+            ..Default::default()
+        },
+        config,
+        CancellationToken::new(),
+        Arc::new(|_| {}),
+    )
+    .await;
+
+    let results: Vec<(String, bool, String)> = messages
+        .iter()
+        .filter_map(|message| match message {
+            AgentMessage::ToolResult(result) => Some((
+                result.tool_call_id.clone(),
+                result.is_error,
+                result
+                    .content
+                    .iter()
+                    .filter_map(|block| match block {
+                        ContentBlock::Text { text, .. } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<String>(),
+            )),
+            _ => None,
+        })
+        .collect();
+    for (id, is_error, text) in &results {
+        assert!(!is_error, "{id} failed: {text}");
+    }
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "three\n");
+    assert!(results[4].2.contains("late"), "{:?}", results[4]);
+}
+
+/// A tool that runs alone and cancels the run.
+struct CancellingTool(CancellationToken);
+
+#[async_trait::async_trait]
+impl AgentTool for CancellingTool {
+    fn name(&self) -> &str {
+        "cancel"
+    }
+
+    fn description(&self) -> String {
+        "cancel the run".into()
+    }
+
+    fn parameters(&self) -> Value {
+        json!({"type": "object"})
+    }
+
+    fn execution_mode(&self) -> super_agent::ExecutionMode {
+        super_agent::ExecutionMode::Sequential
+    }
+
+    async fn execute(
+        &self,
+        _id: &str,
+        _args: Value,
+        _cancel: CancellationToken,
+        _on_update: Option<ToolUpdateSink>,
+    ) -> anyhow::Result<ToolResult> {
+        self.0.cancel();
+        Ok(ToolResult::text("cancelled"))
+    }
+}
+
+#[tokio::test]
+async fn the_calls_after_a_cancellation_are_answered_as_aborted() {
+    let cancel = CancellationToken::new();
+    let measured = Arc::new(MeasuredTool::new(Duration::ZERO));
+    let config = scripted_config(vec![answer(vec![
+        call("c", "cancel", json!({})),
+        call("m0", "measured", json!({"value": "0"})),
+        call("c2", "cancel", json!({})),
+    ])]);
+    let messages = run_agent_loop(
+        vec![AgentMessage::user("go")],
+        AgentContext {
+            tools: vec![Arc::new(CancellingTool(cancel.clone())), measured.clone()],
+            ..Default::default()
+        },
+        config,
+        cancel,
+        Arc::new(|_| {}),
+    )
+    .await;
+
+    assert_eq!(measured.calls.load(Ordering::SeqCst), 0);
+    let results: Vec<(&str, bool)> = messages
+        .iter()
+        .filter_map(|message| match message {
+            AgentMessage::ToolResult(result) => {
+                Some((result.tool_call_id.as_str(), result.is_error))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(results, [("c", false), ("m0", true), ("c2", true)]);
+}
+
+#[tokio::test]
+async fn a_run_cancelled_while_its_tools_run_sends_the_model_no_more_requests() {
+    let cancel = CancellationToken::new();
+    let requests = Arc::new(AtomicUsize::new(0));
+    let mut config = scripted_config(vec![
+        answer(vec![call("c", "cancel", json!({}))]),
+        assistant_text("never asked for", StopReason::Stop),
+    ]);
+    let scripted = config.stream_fn.clone();
+    let counted = requests.clone();
+    config.stream_fn = Arc::new(move |model, context, options| {
+        counted.fetch_add(1, Ordering::SeqCst);
+        scripted(model, context, options)
+    });
+    let messages = run_agent_loop(
+        vec![AgentMessage::user("go")],
+        AgentContext {
+            tools: vec![Arc::new(CancellingTool(cancel.clone()))],
+            ..Default::default()
+        },
+        config,
+        cancel,
+        Arc::new(|_| {}),
+    )
+    .await;
+
+    assert_eq!(requests.load(Ordering::SeqCst), 1);
+    match messages.last() {
+        Some(AgentMessage::Assistant(last)) => {
+            assert_eq!(last.stop_reason, StopReason::Aborted);
+            assert!(last.content.is_empty());
+        }
+        other => panic!("expected an aborted answer, got {other:?}"),
+    }
+}
+
+/// A tool whose calls say themselves whether they run alone, with
+/// `alone`, or with the older `solo`, which the tool takes for it.
+#[derive(Default)]
+struct ByArgumentTool {
+    active: AtomicUsize,
+    peak: AtomicUsize,
+    /// How many calls ran when a call that runs alone started and ended.
+    seen_alone: Mutex<Vec<usize>>,
+    /// The arguments the loop asked the run mode with.
+    asked: Mutex<Vec<Value>>,
+}
+
+#[async_trait::async_trait]
+impl AgentTool for ByArgumentTool {
+    fn name(&self) -> &str {
+        "by_argument"
+    }
+
+    fn description(&self) -> String {
+        "a tool whose call says how it runs".into()
+    }
+
+    fn parameters(&self) -> Value {
+        json!({"type": "object", "properties": {"alone": {"type": "boolean"}}})
+    }
+
+    fn prepare_arguments(&self, mut args: Value) -> Value {
+        if let Some(object) = args.as_object_mut()
+            && let Some(solo) = object.remove("solo")
+        {
+            object.insert("alone".into(), solo);
+        }
+        args
+    }
+
+    fn execution_mode_for(&self, args: &Value) -> super_agent::ExecutionMode {
+        self.asked.lock().unwrap().push(args.clone());
+        if args["alone"] == true {
+            super_agent::ExecutionMode::Sequential
+        } else {
+            super_agent::ExecutionMode::Parallel
+        }
+    }
+
+    async fn execute(
+        &self,
+        _id: &str,
+        args: Value,
+        _cancel: CancellationToken,
+        _on_update: Option<ToolUpdateSink>,
+    ) -> anyhow::Result<ToolResult> {
+        let alone = args["alone"] == true;
+        let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peak.fetch_max(active, Ordering::SeqCst);
+        if alone {
+            self.seen_alone.lock().unwrap().push(active);
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        if alone {
+            self.seen_alone
+                .lock()
+                .unwrap()
+                .push(self.active.load(Ordering::SeqCst));
+        }
+        self.active.fetch_sub(1, Ordering::SeqCst);
+        Ok(ToolResult::text("ran"))
+    }
+}
+
+fn result_ids(messages: &[AgentMessage]) -> Vec<&str> {
+    messages
+        .iter()
+        .filter_map(|message| match message {
+            AgentMessage::ToolResult(result) => Some(result.tool_call_id.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_tool_is_asked_how_a_call_runs_with_the_calls_arguments() {
+    let tool = Arc::new(ByArgumentTool::default());
+    // The fixed mode of the tool is the default: its calls run together.
+    assert_eq!(tool.execution_mode(), super_agent::ExecutionMode::Parallel);
+    let config = scripted_config(vec![
+        answer(vec![
+            call("t0", "by_argument", json!({})),
+            call("t1", "by_argument", json!({"alone": false})),
+            call("a0", "by_argument", json!({"alone": true})),
+            call("t2", "by_argument", json!({})),
+            call("t3", "by_argument", json!({})),
+            call("a1", "by_argument", json!({"solo": true})),
+        ]),
+        assistant_text("done", StopReason::Stop),
+    ]);
+    let messages = run_agent_loop(
+        vec![AgentMessage::user("go")],
+        AgentContext {
+            tools: vec![tool.clone()],
+            ..Default::default()
+        },
+        config,
+        CancellationToken::new(),
+        Arc::new(|_| {}),
+    )
+    .await;
+
+    // The calls around a call that runs alone ran two at a time, and each
+    // call that runs alone was the only one from its start to its end.
+    assert_eq!(tool.peak.load(Ordering::SeqCst), 2);
+    assert_eq!(*tool.seen_alone.lock().unwrap(), [1, 1, 1, 1]);
+    assert_eq!(result_ids(&messages), ["t0", "t1", "a0", "t2", "t3", "a1"]);
+    // The tool was asked once for each call, with the arguments as it
+    // prepared them.
+    assert_eq!(
+        *tool.asked.lock().unwrap(),
+        [
+            json!({}),
+            json!({"alone": false}),
+            json!({"alone": true}),
+            json!({}),
+            json!({}),
+            json!({"alone": true}),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_tool_is_not_asked_when_every_call_of_the_run_runs_alone() {
+    let tool = Arc::new(ByArgumentTool::default());
+    let mut config = scripted_config(vec![
+        answer(vec![
+            call("t0", "by_argument", json!({})),
+            call("t1", "by_argument", json!({})),
+        ]),
+        assistant_text("done", StopReason::Stop),
+    ]);
+    config.tool_execution = super_agent::ExecutionMode::Sequential;
+    let messages = run_agent_loop(
+        vec![AgentMessage::user("go")],
+        AgentContext {
+            tools: vec![tool.clone()],
+            ..Default::default()
+        },
+        config,
+        CancellationToken::new(),
+        Arc::new(|_| {}),
+    )
+    .await;
+    assert_eq!(tool.peak.load(Ordering::SeqCst), 1);
+    assert!(tool.asked.lock().unwrap().is_empty());
+    assert_eq!(result_ids(&messages), ["t0", "t1"]);
+}
+
+/// A tool that runs together with others and makes the file `marker` in
+/// its folder. Only the tests with Bash calls use it, and they run on Unix.
+#[cfg(unix)]
+struct MarkerTool(std::path::PathBuf);
+
+#[cfg(unix)]
+#[async_trait::async_trait]
+impl AgentTool for MarkerTool {
+    fn name(&self) -> &str {
+        "marker"
+    }
+
+    fn description(&self) -> String {
+        "make the marker file".into()
+    }
+
+    fn parameters(&self) -> Value {
+        json!({"type": "object"})
+    }
+
+    async fn execute(
+        &self,
+        _id: &str,
+        _args: Value,
+        _cancel: CancellationToken,
+        _on_update: Option<ToolUpdateSink>,
+    ) -> anyhow::Result<ToolResult> {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        std::fs::write(self.0.join("marker"), "")?;
+        Ok(ToolResult::text("made"))
+    }
+}
+
+/// The id, the error mark and the text of every tool result, for the tests
+/// with Bash calls, which run on Unix.
+#[cfg(unix)]
+fn result_texts(messages: &[AgentMessage]) -> Vec<(String, bool, String)> {
+    messages
+        .iter()
+        .filter_map(|message| match message {
+            AgentMessage::ToolResult(result) => Some((
+                result.tool_call_id.clone(),
+                result.is_error,
+                result
+                    .content
+                    .iter()
+                    .filter_map(|block| match block {
+                        ContentBlock::Text { text, .. } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<String>(),
+            )),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Two Bash calls that only read wait for a file that the call after them
+/// makes. A Bash call that ran alone would wait until its time limit,
+/// since the call after it would not have started.
+#[cfg(unix)]
+#[tokio::test]
+async fn bash_calls_that_only_read_run_together_and_answer_in_the_order_of_the_calls() {
+    use super_agent::tools::bash::BashTool;
+
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().canonicalize().unwrap();
+    let bash = Arc::new(BashTool::new(cwd.clone()));
+    let wait = |word: &str| {
+        json!({
+            "command": format!("until test -e marker; do sleep 0.05; done; echo {word}"),
+            "timeout": 20_000,
+        })
+    };
+    for word in ["first", "second"] {
+        assert_eq!(
+            bash.execution_mode_for(&wait(word)),
+            super_agent::ExecutionMode::Parallel
+        );
+    }
+    let config = scripted_config(vec![
+        answer(vec![
+            call("b0", "Bash", wait("first")),
+            call("b1", "Bash", wait("second")),
+            call("m", "marker", json!({})),
+        ]),
+        assistant_text("done", StopReason::Stop),
+    ]);
+    let ended: Arc<Mutex<Vec<String>>> = Default::default();
+    let emit: super_agent::EventSink = {
+        let ended = ended.clone();
+        Arc::new(move |event: AgentEvent| {
+            if let AgentEvent::ToolExecutionEnd { tool_call_id, .. } = event {
+                ended.lock().unwrap().push(tool_call_id);
+            }
+        })
+    };
+    let messages = run_agent_loop(
+        vec![AgentMessage::user("go")],
+        AgentContext {
+            tools: vec![bash, Arc::new(MarkerTool(cwd))],
+            ..Default::default()
+        },
+        config,
+        CancellationToken::new(),
+        emit,
+    )
+    .await;
+
+    assert_eq!(
+        result_texts(&messages),
+        [
+            ("b0".to_string(), false, "first".to_string()),
+            ("b1".to_string(), false, "second".to_string()),
+            ("m".to_string(), false, "made".to_string()),
+        ]
+    );
+    // The call that made the file ended first, though it stands last.
+    let mut ended = ended.lock().unwrap().clone();
+    assert_eq!(ended[0], "m", "{ended:?}");
+    ended.sort();
+    assert_eq!(ended, ["b0", "b1", "m"]);
+}
+
+/// A `cd` only reads by the check, and still runs alone: the call after it
+/// starts where it left the shell, and the calls before it have ended.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_bash_call_with_cd_runs_alone_so_the_next_call_sees_the_folder() {
+    use super_agent::tools::bash::BashTool;
+    use super_agent::{ShellDirectory, ToolSession};
+
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path().canonicalize().unwrap();
+    std::fs::create_dir(cwd.join("sub")).unwrap();
+    // A session whose `cd` carries over, as the main session's does.
+    let session = ToolSession {
+        shell: Some(Arc::new(ShellDirectory::new())),
+        ..ToolSession::new()
+    };
+    let bash = BashTool::new(cwd.clone()).for_session(&session).unwrap();
+    assert_eq!(
+        bash.execution_mode_for(&json!({"command": "cd sub"})),
+        super_agent::ExecutionMode::Sequential
+    );
+    let config = scripted_config(vec![
+        answer(vec![
+            call("p0", "Bash", json!({"command": "sleep 0.3; pwd -P"})),
+            call("c", "Bash", json!({"command": "cd sub"})),
+            call("p1", "Bash", json!({"command": "pwd -P"})),
+            call("p2", "Bash", json!({"command": "pwd -P"})),
+        ]),
+        assistant_text("done", StopReason::Stop),
+    ]);
+    let messages = run_agent_loop(
+        vec![AgentMessage::user("go")],
+        AgentContext {
+            tools: vec![bash],
+            ..Default::default()
+        },
+        config,
+        CancellationToken::new(),
+        Arc::new(|_| {}),
+    )
+    .await;
+
+    let here = cwd.display().to_string();
+    let sub = cwd.join("sub").display().to_string();
+    assert_eq!(
+        result_texts(&messages),
+        [
+            ("p0".to_string(), false, here),
+            ("c".to_string(), false, "(no output)".to_string()),
+            ("p1".to_string(), false, sub.clone()),
+            ("p2".to_string(), false, sub),
+        ]
+    );
 }

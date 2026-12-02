@@ -516,7 +516,14 @@ async fn a_create_session_over_the_platform_is_answered_mirrored_and_registered(
         .as_str()
         .unwrap()
         .to_string();
-    assert!(events.iter().any(|b| b["type"] == "session_created"));
+    // The event is sent by another task than the answer and appended after
+    // it, so for a moment the stream has the answer alone.
+    wait_until(|| {
+        bodies(&fixture.fake, "machines/01H/events")
+            .iter()
+            .any(|b| b["type"] == "session_created")
+    })
+    .await;
 
     // The new session is hosted, mirrored, and registered as idle, with one
     // request for it alone.

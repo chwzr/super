@@ -396,16 +396,20 @@ fn build_request(
     compat: &Compat,
 ) -> Value {
     let mut messages: Vec<Value> = Vec::new();
+    let system_role = if compat.developer_role && model.reasoning {
+        "developer"
+    } else {
+        "system"
+    };
     if let Some(system) = &context.system_prompt {
-        let role = if compat.developer_role && model.reasoning {
-            "developer"
-        } else {
-            "system"
-        };
-        messages.push(json!({"role": role, "content": system}));
+        messages.push(json!({"role": system_role, "content": system}));
     }
     for message in &context.messages {
         match message {
+            // Inside the conversation in the role the system prompt has.
+            Message::System(system) => {
+                messages.push(json!({"role": system_role, "content": system.content}));
+            }
             Message::User(user) => match &user.content {
                 UserContent::Text(t) => messages.push(json!({"role": "user", "content": t})),
                 UserContent::Blocks(blocks) => {
@@ -631,6 +635,59 @@ mod tests {
     }
 
     #[test]
+    fn a_system_message_keeps_its_place_in_the_role_of_the_system_prompt() {
+        let context = Context {
+            system_prompt: Some("the prompt".into()),
+            messages: vec![
+                Message::User(crate::UserMessage {
+                    content: UserContent::Text("first".into()),
+                    typed: Some("as typed".into()),
+                    timestamp: 1,
+                }),
+                Message::System(crate::SystemMessage {
+                    kind: "test".into(),
+                    content: "a list".into(),
+                    timestamp: 1,
+                }),
+            ],
+            ..Default::default()
+        };
+        let model = model_with_compat(OpenAICompat::default());
+        let body = build_request(
+            &model,
+            &context,
+            &StreamOptions::default(),
+            &detect_compat(&model),
+        );
+        assert_eq!(
+            body["messages"],
+            json!([
+                {"role": "system", "content": "the prompt"},
+                // What the user typed is for clients, not for the provider.
+                {"role": "user", "content": "first"},
+                {"role": "system", "content": "a list"},
+            ])
+        );
+
+        let mut reasoning = model_with_compat(OpenAICompat {
+            supports_developer_role: Some(true),
+            ..Default::default()
+        });
+        reasoning.reasoning = true;
+        let body = build_request(
+            &reasoning,
+            &context,
+            &StreamOptions::default(),
+            &detect_compat(&reasoning),
+        );
+        assert_eq!(body["messages"][0]["role"], "developer");
+        assert_eq!(
+            body["messages"][2],
+            json!({"role": "developer", "content": "a list"})
+        );
+    }
+
+    #[test]
     fn vllm_priority_is_sent() {
         let model = model_with_compat(OpenAICompat {
             vllm_priority: Some(7),
@@ -745,6 +802,7 @@ mod tests {
         let user = |text: &str| {
             Message::User(crate::UserMessage {
                 content: UserContent::Text(text.into()),
+                typed: None,
                 timestamp: 0,
             })
         };
@@ -912,6 +970,7 @@ mod tests {
                         mime_type: "image/png".into(),
                     },
                 ]),
+                typed: None,
                 timestamp: 0,
             })],
             tools: Vec::new(),

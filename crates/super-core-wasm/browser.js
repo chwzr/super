@@ -93,6 +93,10 @@ function buildChatRequest(request, options) {
         tool_call_id: message.toolCallId,
         content: textFromBlocks(message.content),
       })
+    } else if (message.role === "system") {
+      // What the harness says inside the conversation. The core hands one
+      // over only for a model whose `compat` says it takes them.
+      messages.push({ role: "system", content: message.content })
     }
   }
 

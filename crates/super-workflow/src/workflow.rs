@@ -66,10 +66,15 @@ impl Workflow {
     /// Run the script to completion.
     ///
     /// A stopped run is not an error: it returns whatever the script had
-    /// produced, so completed work is not thrown away.
+    /// produced, so completed work is not thrown away. A run stopped while
+    /// its last agent call was in flight, whose script then returned, is
+    /// stopped too, not completed.
     pub async fn run(&self) -> Result<Json, RunError> {
         let result = self.interp.run().await;
         match &result {
+            Ok(_) if self.state.stop_token().is_cancelled() => {
+                self.state.finish(RunStatus::Stopped, None)
+            }
             Ok(_) => self.state.finish(RunStatus::Completed, None),
             Err(error) if self.state.stop_token().is_cancelled() => {
                 self.state.finish(RunStatus::Stopped, None);
@@ -141,6 +146,12 @@ mod tests {
         calls: AtomicU32,
         /// Prompts that should fail rather than answer.
         fail_on: Vec<String>,
+        /// Prompts a usage limit refuses.
+        refuse_on: Vec<String>,
+        /// Prompts whose agent works until it is stopped.
+        hang_on: Vec<String>,
+        /// What the journal told the host, in order.
+        changes: Mutex<Vec<String>>,
     }
 
     impl FakeRunner {
@@ -163,19 +174,43 @@ mod tests {
         async fn run_agent(
             &self,
             request: AgentRequest,
-            _cancel: CancellationToken,
+            cancel: CancellationToken,
         ) -> AgentOutcome {
             self.calls.fetch_add(1, Ordering::SeqCst);
             let prompt = request.prompt.clone();
             self.seen.lock().unwrap().push(request);
-            if self.fail_on.iter().any(|needle| prompt.contains(needle)) {
+            let named = |needles: &[String]| needles.iter().any(|needle| prompt.contains(needle));
+            if named(&self.fail_on) {
                 return AgentOutcome::Failed("the agent failed".into());
+            }
+            if named(&self.refuse_on) {
+                return AgentOutcome::Refused("the usage limit is reached".into());
+            }
+            if named(&self.hang_on) {
+                cancel.cancelled().await;
+                return AgentOutcome::Stopped;
             }
             AgentOutcome::Done(Json::String(format!("answer to {prompt}")))
         }
 
         fn tokens_used(&self, _index: AgentId) -> u64 {
             10
+        }
+
+        fn journal_changed(&self, change: crate::JournalChange<'_>) {
+            let line = match change {
+                crate::JournalChange::Started { index, key } => {
+                    format!("{index} {} started", key.prompt)
+                }
+                crate::JournalChange::Completed { index, key, value } => {
+                    format!("{index} {} = {value}", key.prompt)
+                }
+                crate::JournalChange::Failed { index, key } => {
+                    format!("{index} {} failed", key.prompt)
+                }
+                crate::JournalChange::Invalidated { from } => format!("from {from} forgotten"),
+            };
+            self.changes.lock().unwrap().push(line);
         }
     }
 
@@ -461,6 +496,215 @@ mod tests {
         assert!(error.message.contains("deep"));
     }
 
+    // ----- nesting ----------------------------------------------------------
+
+    /// Answers a call that asks for structured data with two findings, and
+    /// every other call with text.
+    #[derive(Default)]
+    struct ReviewRunner {
+        prompts: Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl AgentRunner for ReviewRunner {
+        async fn run_agent(
+            &self,
+            request: AgentRequest,
+            _cancel: CancellationToken,
+        ) -> AgentOutcome {
+            self.prompts.lock().unwrap().push(request.prompt.clone());
+            if request.schema.is_some() {
+                AgentOutcome::Done(serde_json::json!({"findings": [
+                    {"title": format!("{} one", request.prompt)},
+                    {"title": format!("{} two", request.prompt)},
+                ]}))
+            } else {
+                AgentOutcome::Done(Json::String(format!("checked {}", request.prompt)))
+            }
+        }
+    }
+
+    /// The shape a review workflow is first written in: an agent call inside
+    /// two functions inside `map`, `parallel` and a stage of `pipeline`.
+    #[tokio::test]
+    async fn an_agent_call_inside_two_functions_inside_map_parallel_and_a_pipeline_stage_runs() {
+        let source = script(
+            "const results = await pipeline(\n\
+             \x20 ['bugs', 'perf'],\n\
+             \x20 d => agent(`review ${d}`, {label: `review:${d}`, phase: 'Review', schema: {type: 'object'}}),\n\
+             \x20 review => parallel(review.findings.map(f => () =>\n\
+             \x20   agent(`verify ${f.title}`, {label: `verify:${f.title}`, phase: 'Verify'})\n\
+             \x20 ))\n\
+             )\n\
+             return results.flat()",
+        );
+        let runner = Arc::new(ReviewRunner::default());
+        let workflow = Workflow::new(
+            Script::parse(&source).expect("the shape parses"),
+            Json::Null,
+            "/repo".into(),
+            runner.clone(),
+            Limits::default(),
+        );
+        assert_eq!(
+            workflow.run().await.unwrap(),
+            serde_json::json!([
+                "checked verify review bugs one",
+                "checked verify review bugs two",
+                "checked verify review perf one",
+                "checked verify review perf two",
+            ])
+        );
+        assert_eq!(runner.prompts.lock().unwrap().len(), 6);
+    }
+
+    /// The stack of a thread a workflow is parsed and run on: the worker
+    /// threads of the runtime the binary builds have tokio's default, 2 MiB.
+    const WORKFLOW_THREAD_STACK: usize = 2 * 1024 * 1024;
+
+    /// Parse `source` and run it, on a thread with the stack a workflow has.
+    fn parse_and_run_on_a_workflow_thread(source: String) -> Result<Json, String> {
+        std::thread::Builder::new()
+            .stack_size(WORKFLOW_THREAD_STACK)
+            .spawn(move || {
+                let script = Script::parse(&source).map_err(|error| error.message)?;
+                let workflow = Workflow::new(
+                    script,
+                    Json::Null,
+                    "/repo".into(),
+                    FakeRunner::shared(),
+                    Limits::default(),
+                );
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .expect("a runtime")
+                    .block_on(workflow.run())
+                    .map_err(|error| error.message)
+            })
+            .expect("a thread")
+            .join()
+            .expect("the thread ends without a panic")
+    }
+
+    /// One way to nest: a script nested `levels` deep in it, and what the
+    /// script returns.
+    type Nesting = fn(usize) -> (String, Json);
+
+    /// `open` and `close` around `inner`, `levels` times.
+    fn wrapped(levels: usize, open: &str, inner: &str, close: &str) -> String {
+        format!("{}{inner}{}", open.repeat(levels), close.repeat(levels))
+    }
+
+    fn groups(levels: usize) -> (String, Json) {
+        (
+            format!("return {}", wrapped(levels, "(", "1", ")")),
+            serde_json::json!(1),
+        )
+    }
+
+    fn arrays(levels: usize) -> (String, Json) {
+        let mut value = serde_json::json!(1);
+        for _ in 0..levels {
+            value = serde_json::json!([value]);
+        }
+        (format!("return {}", wrapped(levels, "[", "1", "]")), value)
+    }
+
+    fn objects(levels: usize) -> (String, Json) {
+        let mut value = serde_json::json!(1);
+        for _ in 0..levels {
+            value = serde_json::json!({"a": value});
+        }
+        (
+            format!("return {}", wrapped(levels, "{a: ", "1", "}")),
+            value,
+        )
+    }
+
+    /// The tokenizer has its own limit for strings inside strings, 16, so
+    /// the levels beyond it are groups inside the innermost string.
+    fn templates(levels: usize) -> (String, Json) {
+        let strings = levels.min(16);
+        let inner = wrapped(levels - strings, "(", "1", ")");
+        (
+            format!("return {}", wrapped(strings, "`a${", &inner, "}`")),
+            Json::String(format!("{}1", "a".repeat(strings))),
+        )
+    }
+
+    fn arguments(levels: usize) -> (String, Json) {
+        (
+            format!(
+                "const same = value => value\nreturn {}",
+                wrapped(levels, "same(", "1", ")")
+            ),
+            serde_json::json!(1),
+        )
+    }
+
+    fn blocks(levels: usize) -> (String, Json) {
+        (
+            wrapped(levels, "if (true) { ", "return 1", " }"),
+            serde_json::json!(1),
+        )
+    }
+
+    /// A function called where it is written costs three steps: the group
+    /// around it, its body, and the expression that is its body.
+    fn functions(levels: usize) -> (String, Json) {
+        (
+            format!("return {}", wrapped(levels, "(() => ", "1", ")()")),
+            serde_json::json!(1),
+        )
+    }
+
+    /// A statement costs one step, a function's body one, and each
+    /// expression inside another one: the operators of an expression cost
+    /// none. A script at the limit of 64 steps parses and runs on the stack
+    /// a workflow has, and one step more is refused.
+    #[test]
+    fn a_script_at_the_nesting_limit_parses_and_runs_and_one_step_more_is_refused() {
+        // The `return` and its expression are two steps; an `if` is one
+        // step, and so is the `return` in the innermost one.
+        let shapes: [(&str, Nesting, usize); 7] = [
+            ("groups", groups, 62),
+            ("arrays", arrays, 62),
+            ("objects", objects, 62),
+            ("templates", templates, 62),
+            ("arguments", arguments, 62),
+            ("blocks", blocks, 62),
+            ("functions", functions, 20),
+        ];
+        for (name, shape, levels) in shapes {
+            let (body, expected) = shape(levels);
+            assert_eq!(
+                parse_and_run_on_a_workflow_thread(script(&body)),
+                Ok(expected),
+                "{name} nested {levels} deep"
+            );
+            let (body, _) = shape(levels + 1);
+            assert_eq!(
+                parse_and_run_on_a_workflow_thread(script(&body)),
+                Err("this script nests too deeply".to_string()),
+                "{name} nested {} deep",
+                levels + 1
+            );
+        }
+    }
+
+    /// Every operator level in one expression, at the deepest place a
+    /// script may have: the levels take no step of their own.
+    #[test]
+    fn the_operators_of_an_expression_cost_no_nesting_step() {
+        let operators = "1 + 2 * 3 - 4 / 2 % 5 < 9 && !false || null ?? 7 === 7 ? 1 : 0";
+        let body = format!("return {}", wrapped(61, "(", operators, ")"));
+        assert_eq!(
+            parse_and_run_on_a_workflow_thread(script(&body)),
+            Ok(serde_json::json!(1))
+        );
+    }
+
     // ----- resume -----------------------------------------------------------
 
     #[tokio::test]
@@ -516,6 +760,329 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_host_hears_of_each_journal_change_as_it_is_made() {
+        let source = |second: &str| {
+            script(&format!(
+                "const a = await agent('one')\n\
+                 const b = await agent('{second}')\n\
+                 const c = await agent('three')\n\
+                 return [a, b, c]"
+            ))
+        };
+        let runner = FakeRunner::shared();
+        let first = Workflow::new(
+            Script::parse(&source("two")).unwrap(),
+            Json::Null,
+            "/repo".into(),
+            runner.clone(),
+            Limits::default(),
+        );
+        first.run().await.unwrap();
+        assert_eq!(
+            *runner.changes.lock().unwrap(),
+            [
+                "0 one started",
+                "0 one = \"answer to one\"",
+                "1 two started",
+                "1 two = \"answer to two\"",
+                "2 three started",
+                "2 three = \"answer to three\"",
+            ]
+        );
+
+        // A changed prompt forgets it and what follows, before the new
+        // calls start.
+        let runner = FakeRunner::shared();
+        let resumed = Workflow::with_journal(
+            Script::parse(&source("two, revised")).unwrap(),
+            Json::Null,
+            "/repo".into(),
+            runner.clone(),
+            Limits::default(),
+            first.journal(),
+        );
+        resumed.run().await.unwrap();
+        assert_eq!(
+            *runner.changes.lock().unwrap(),
+            [
+                "from 1 forgotten",
+                "1 two, revised started",
+                "1 two, revised = \"answer to two, revised\"",
+                "2 three started",
+                "2 three = \"answer to three\"",
+            ]
+        );
+    }
+
+    /// The three calls of the next tests, one after another.
+    fn three_steps(second: &str) -> String {
+        script(&format!(
+            "const a = await agent('one')\n\
+             const b = await agent('two'{second})\n\
+             const c = await agent('three')\n\
+             return [a, b, c]"
+        ))
+    }
+
+    /// Run `source` anew with `runner`, and return the run.
+    async fn first_run(source: &str, runner: Arc<FakeRunner>) -> Workflow {
+        let workflow = Workflow::new(
+            Script::parse(source).unwrap(),
+            Json::Null,
+            "/repo".into(),
+            runner,
+            Limits::default(),
+        );
+        workflow.run().await.unwrap();
+        workflow
+    }
+
+    /// Run `source` from `journal` with a runner that answers everything,
+    /// and return the prompts that ran again and what the host heard.
+    async fn resumed(source: &str, journal: Journal) -> (Vec<String>, Vec<String>, Json) {
+        let runner = FakeRunner::shared();
+        let workflow = Workflow::with_journal(
+            Script::parse(source).unwrap(),
+            Json::Null,
+            "/repo".into(),
+            runner.clone(),
+            Limits::default(),
+            journal,
+        );
+        let result = workflow.run().await.unwrap();
+        let changes = runner.changes.lock().unwrap().clone();
+        (runner.prompts(), changes, result)
+    }
+
+    /// A call is the same call only with the same options that change its
+    /// answer: the schema, the model and the effort. Its label, its phase,
+    /// its time limit and its retries do not matter.
+    #[tokio::test]
+    async fn a_call_whose_schema_model_or_effort_changed_runs_again_with_the_calls_after_it() {
+        let options = "{model: 'sonnet', effort: 'low', schema: {type: 'string'}, label: 'second'}";
+        let first = first_run(&three_steps(&format!(", {options}")), FakeRunner::shared()).await;
+
+        // Other options of the call changed: nothing runs again.
+        let shown = options.replace(
+            "label: 'second'",
+            "label: 'b', phase: 'B', timeoutMs: 5, retries: 2",
+        );
+        let (ran, _, _) = resumed(&three_steps(&format!(", {shown}")), first.journal()).await;
+        assert!(ran.is_empty(), "{ran:?}");
+
+        for changed in [
+            options.replace("'sonnet'", "'haiku'"),
+            options.replace("'low'", "'high'"),
+            options.replace("'string'", "'object'"),
+            options.replace("model: 'sonnet', ", ""),
+            options.replace("effort: 'low', ", ""),
+            options.replace("schema: {type: 'string'}, ", ""),
+        ] {
+            let (ran, changes, _) =
+                resumed(&three_steps(&format!(", {changed}")), first.journal()).await;
+            assert_eq!(ran, ["two", "three"], "{changed}");
+            assert_eq!(changes[0], "from 1 forgotten", "{changed}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_call_ends_reuse_for_the_calls_after_it() {
+        let runner = Arc::new(FakeRunner {
+            fail_on: vec!["two".into()],
+            ..FakeRunner::default()
+        });
+        let first = first_run(&three_steps(""), runner.clone()).await;
+        assert_eq!(
+            *runner.changes.lock().unwrap(),
+            [
+                "0 one started",
+                "0 one = \"answer to one\"",
+                "1 two started",
+                "1 two failed",
+                "2 three started",
+                "2 three = \"answer to three\"",
+            ]
+        );
+
+        // The third call finished and matches, and still runs again: it
+        // came after the one that failed.
+        let (ran, changes, result) = resumed(&three_steps(""), first.journal()).await;
+        assert_eq!(ran, ["two", "three"]);
+        assert_eq!(changes[0], "from 1 forgotten");
+        assert_eq!(
+            result,
+            serde_json::json!(["answer to one", "answer to two", "answer to three"])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_call_a_usage_limit_refused_runs_again_and_what_finished_after_it_is_reused() {
+        let runner = Arc::new(FakeRunner {
+            refuse_on: vec!["two".into()],
+            ..FakeRunner::default()
+        });
+        let first = first_run(&three_steps(""), runner.clone()).await;
+        // For the script the call failed: it got null and went on.
+        assert_eq!(
+            first.snapshot().phases[0].agents[1].status,
+            crate::progress::AgentStatus::Failed
+        );
+        assert_eq!(
+            *runner.changes.lock().unwrap(),
+            [
+                "0 one started",
+                "0 one = \"answer to one\"",
+                "1 two started",
+                "2 three started",
+                "2 three = \"answer to three\"",
+            ]
+        );
+
+        let (ran, changes, result) = resumed(&three_steps(""), first.journal()).await;
+        assert_eq!(ran, ["two"]);
+        assert_eq!(changes, ["1 two = \"answer to two\""]);
+        assert_eq!(
+            result,
+            serde_json::json!(["answer to one", "answer to two", "answer to three"])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_call_still_out_when_the_run_stopped_runs_again_and_what_finished_beside_it_is_reused()
+     {
+        let source = script(
+            "return await parallel([\n\
+             () => agent('one'),\n\
+             () => agent('two'),\n\
+             () => agent('three'),\n\
+             ])",
+        );
+        let runner = Arc::new(FakeRunner {
+            hang_on: vec!["two".into()],
+            ..FakeRunner::default()
+        });
+        let workflow = Arc::new(Workflow::new(
+            Script::parse(&source).unwrap(),
+            Json::Null,
+            "/repo".into(),
+            runner.clone(),
+            Limits::default(),
+        ));
+        let run = {
+            let workflow = workflow.clone();
+            tokio::spawn(async move { workflow.run().await })
+        };
+        while workflow.journal().completed().len() < 2 {
+            tokio::task::yield_now().await;
+        }
+        workflow.stop();
+        run.await.unwrap().unwrap();
+        assert_eq!(workflow.snapshot().status, RunStatus::Stopped);
+        assert_eq!(
+            workflow
+                .journal()
+                .calls()
+                .into_iter()
+                .map(|(index, _, state)| (index, state.clone()))
+                .collect::<Vec<_>>(),
+            [
+                (
+                    0,
+                    crate::CallState::Completed(Json::String("answer to one".into()))
+                ),
+                (1, crate::CallState::Unfinished),
+                (
+                    2,
+                    crate::CallState::Completed(Json::String("answer to three".into()))
+                ),
+            ]
+        );
+
+        let (ran, _, result) = resumed(&source, workflow.journal()).await;
+        assert_eq!(ran, ["two"]);
+        assert_eq!(
+            result,
+            serde_json::json!(["answer to one", "answer to two", "answer to three"])
+        );
+
+        // The call that was out is no longer the same call: reuse ends there.
+        let (ran, changes, _) = resumed(
+            &source.replace("'two'", "'two, revised'"),
+            workflow.journal(),
+        )
+        .await;
+        assert_eq!(ran, ["two, revised", "three"]);
+        assert_eq!(changes[0], "from 1 forgotten");
+    }
+
+    /// In a `pipeline` the calls of one stage take their positions while
+    /// the agents of the stage before work, so the first run numbers the
+    /// first stage of every item before any second stage. A reused call
+    /// answers at once; it still steps aside once, so the resumed run
+    /// numbers its calls the same way and reuses all of them.
+    #[tokio::test]
+    async fn a_resumed_pipeline_gives_out_its_positions_in_the_order_of_the_first_run() {
+        /// Works for one step of the run before it answers, as an agent
+        /// that waits for a model does.
+        #[derive(Default)]
+        struct WaitingRunner {
+            prompts: Mutex<Vec<String>>,
+        }
+
+        #[async_trait::async_trait]
+        impl AgentRunner for WaitingRunner {
+            async fn run_agent(
+                &self,
+                request: AgentRequest,
+                _cancel: CancellationToken,
+            ) -> AgentOutcome {
+                self.prompts.lock().unwrap().push(request.prompt.clone());
+                tokio::task::yield_now().await;
+                AgentOutcome::Done(Json::String(format!("answer to {}", request.prompt)))
+            }
+        }
+
+        let source = script(
+            "return await pipeline(['a', 'b', 'c'],\n\
+             item => agent(`review ${item}`),\n\
+             review => agent(`verify ${review}`),\n\
+             )",
+        );
+        let run = |journal: Journal| {
+            let runner = Arc::new(WaitingRunner::default());
+            let workflow = Workflow::with_journal(
+                Script::parse(&source).unwrap(),
+                Json::Null,
+                "/repo".into(),
+                runner.clone(),
+                Limits::default(),
+                journal,
+            );
+            async move {
+                let result = workflow.run().await.unwrap();
+                let prompts = runner.prompts.lock().unwrap().clone();
+                (result, prompts, workflow.journal())
+            }
+        };
+        let (first, prompts, journal) = run(Journal::default()).await;
+        assert_eq!(prompts.len(), 6);
+        let positions: Vec<&str> = journal
+            .completed()
+            .into_iter()
+            .map(|(_, prompt, _)| prompt)
+            .collect();
+        assert_eq!(
+            positions[..3],
+            ["review a", "review b", "review c"],
+            "the first stage of every item comes first"
+        );
+
+        let (again, prompts, _) = run(journal.clone()).await;
+        assert_eq!(again, first);
+        assert!(prompts.is_empty(), "nothing runs again: {prompts:?}");
+    }
+
+    #[tokio::test]
     async fn an_unchanged_relaunch_starts_no_agents_at_all() {
         let source = script("const a = await agent('one')\nreturn a");
         let first = Workflow::new(
@@ -560,6 +1127,48 @@ mod tests {
         workflow.stop();
         let result = workflow.run().await.unwrap();
         assert_eq!(result, Json::Null);
+        assert_eq!(workflow.snapshot().status, RunStatus::Stopped);
+    }
+
+    /// A run stopped during its last agent call, whose script returns the
+    /// stopped call's value, ends stopped.
+    #[tokio::test]
+    async fn a_run_stopped_during_its_last_agent_call_ends_stopped() {
+        struct StopDuringCall {
+            workflow: std::sync::OnceLock<std::sync::Weak<Workflow>>,
+        }
+
+        #[async_trait::async_trait]
+        impl AgentRunner for StopDuringCall {
+            async fn run_agent(
+                &self,
+                _request: AgentRequest,
+                cancel: CancellationToken,
+            ) -> AgentOutcome {
+                if let Some(workflow) = self.workflow.get().and_then(|weak| weak.upgrade()) {
+                    workflow.stop();
+                }
+                cancel.cancelled().await;
+                AgentOutcome::Stopped
+            }
+
+            fn tokens_used(&self, _index: AgentId) -> u64 {
+                0
+            }
+        }
+
+        let runner = Arc::new(StopDuringCall {
+            workflow: std::sync::OnceLock::new(),
+        });
+        let workflow = Arc::new(Workflow::new(
+            Script::parse(&script("return await agent('K-ONE work')")).unwrap(),
+            Json::Null,
+            "/repo".into(),
+            runner.clone(),
+            Limits::default(),
+        ));
+        runner.workflow.set(Arc::downgrade(&workflow)).unwrap();
+        workflow.run().await.unwrap();
         assert_eq!(workflow.snapshot().status, RunStatus::Stopped);
     }
 

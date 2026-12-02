@@ -20,7 +20,7 @@ pub fn export_html(manager: &SessionManager, target: &Path) -> Result<()> {
                     AgentMessage::User(u) => {
                         body.push_str(&format!(
                             "<div class=\"msg user\"><h4>user</h4><pre>{}</pre></div>\n",
-                            escape(&u.content.as_text())
+                            escape(&super_coding::shown_user_text(u))
                         ));
                     }
                     AgentMessage::Assistant(a) => {

@@ -315,7 +315,17 @@ fn should_use_catalog_endpoint(model: &Model) -> bool {
 fn convert_messages(context: &Context) -> Result<Vec<Message>> {
     let mut output = Vec::new();
     for message in &context.messages {
+        // The API has no system role inside a conversation.
+        let as_user;
+        let message = match message {
+            SuperMessage::System(system) => {
+                as_user = SuperMessage::User(system.as_user());
+                &as_user
+            }
+            other => other,
+        };
         let (role, content) = match message {
+            SuperMessage::System(_) => continue,
             SuperMessage::User(user) => {
                 let content = match &user.content {
                     UserContent::Text(text) => vec![required_text(text)],
@@ -572,6 +582,7 @@ mod tests {
             openai_responses_input: None,
             messages: vec![SuperMessage::User(UserMessage {
                 content: UserContent::Text("hello".into()),
+                typed: None,
                 timestamp: 1,
             })],
             tools: vec![ToolDef {

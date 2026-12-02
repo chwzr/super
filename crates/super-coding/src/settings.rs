@@ -78,6 +78,36 @@ impl Default for RetrySettings {
     }
 }
 
+/// Which tools and which system prompt a session gets: the `mode` setting.
+///
+/// Ask a running session with `AgentSession::mode`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// The core tools and the simple system prompt. The `subagents` and
+    /// `workflows` switches count as off, whatever they say, and a tool that
+    /// is advanced-only (`AgentTool::advanced_only`) is left out.
+    Basic,
+    /// Every tool, and the system prompt of the advanced mode. The `subagents`
+    /// and `workflows` switches decide about the agent tools and the workflow
+    /// tool.
+    #[default]
+    Advanced,
+}
+
+impl Mode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Basic => "basic",
+            Self::Advanced => "advanced",
+        }
+    }
+
+    pub fn is_advanced(self) -> bool {
+        self == Self::Advanced
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SubagentSettings {
@@ -113,9 +143,20 @@ impl WorkflowSize {
     pub fn target_agents(self) -> Option<u32> {
         match self {
             Self::Small => Some(5),
-            Self::Medium => Some(15),
+            Self::Medium => Some(10),
             Self::Large => Some(50),
             Self::Unrestricted => None,
+        }
+    }
+
+    /// The size after this one in the order a settings row goes through
+    /// them: small, medium, large, unrestricted, and small again.
+    pub fn next(self) -> Self {
+        match self {
+            Self::Small => Self::Medium,
+            Self::Medium => Self::Large,
+            Self::Large => Self::Unrestricted,
+            Self::Unrestricted => Self::Small,
         }
     }
 }
@@ -132,7 +173,18 @@ pub struct WorkflowSettings {
     /// Let a typed prompt containing `ultracode`, or asking for a workflow in
     /// plain words, start one.
     pub keyword_trigger: bool,
-    pub size: WorkflowSize,
+    /// The size the user chose, `None` while nobody chose one: the size in
+    /// effect is then the default ([`WorkflowSettings::effective_size`]),
+    /// and the model is told that it is the default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<WorkflowSize>,
+}
+
+impl WorkflowSettings {
+    /// The size in effect: the one the user chose, else medium.
+    pub fn effective_size(&self) -> WorkflowSize {
+        self.size.unwrap_or_default()
+    }
 }
 
 impl Default for WorkflowSettings {
@@ -141,9 +193,38 @@ impl Default for WorkflowSettings {
             enabled: true,
             confirm: true,
             keyword_trigger: true,
-            size: WorkflowSize::default(),
+            size: None,
         }
     }
+}
+
+/// Where the branch of a new worktree starts: `worktree.baseRef`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum WorktreeBaseRef {
+    /// The remote's default branch (`origin`'s), fetched first; the local
+    /// `HEAD` when the repository has no such remote branch.
+    #[default]
+    Fresh,
+    /// The local `HEAD`: the state the session's folder is in.
+    Head,
+}
+
+impl WorktreeBaseRef {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Fresh => "fresh",
+            Self::Head => "head",
+        }
+    }
+}
+
+/// Git worktrees that `EnterWorktree` and agents with `isolation:
+/// "worktree"` make.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct WorktreeSettings {
+    pub base_ref: WorktreeBaseRef,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -282,8 +363,27 @@ pub struct Settings {
     pub reasoning_effort: ReasoningEffortSettings,
     pub retry: RetrySettings,
     pub cache_warming: CacheWarmingMode,
+    /// Only the user's own settings file decides the mode.
+    pub mode: Mode,
     pub subagents: SubagentSettings,
+    /// The model an agent runs on when neither its call nor its type's
+    /// definition names one, written as for `--model`: `provider/id`, an id
+    /// or a part of a name, with `:<level>` after it for a thinking level.
+    /// Unset, or `inherit`, is the model of the session that starts the
+    /// agent. A fork always runs on that session's model.
+    pub subagent_model: Option<String>,
+    /// Offer the agent type `fork`. While it is off, the type is not among
+    /// the agent types, a call that asks for it is refused, and the texts of
+    /// the `Agent` tool leave it out.
+    pub enable_fork_subagents: bool,
+    /// Tell the model of teammates and of messages to other sessions: the
+    /// long texts of `SendMessage` and `ListAgents`, and `notify_when_idle`
+    /// in `SendMessage`'s schema. While it is off, the texts are those for
+    /// a session that reaches only the agents it started. Only the user's
+    /// own settings file decides it.
+    pub enable_agent_teams: bool,
     pub workflows: WorkflowSettings,
+    pub worktree: WorktreeSettings,
     pub steering_mode: QueueMode,
     pub follow_up_mode: QueueMode,
     pub shell_path: Option<String>,
@@ -358,14 +458,26 @@ fn merged_settings(mut global: Value, project: Option<Value>) -> Settings {
         .get("voiceBackend")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    let agent_teams_enabled = global
+        .get("enableAgentTeams")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let cache_warming = global
         .get("cacheWarming")
+        .cloned()
+        .and_then(|value| serde_json::from_value(value).ok())
+        .unwrap_or_default();
+    let mode = global
+        .get("mode")
         .cloned()
         .and_then(|value| serde_json::from_value(value).ok())
         .unwrap_or_default();
     if let Some(mut project) = project {
         if let Some(object) = project.as_object_mut() {
             object.remove("deviceId");
+            // The mode decides whether the user's subagent and workflow
+            // switches count, so it is the user's choice like they are.
+            object.remove("mode");
         }
         if let Some(entries) = project.get("defaultTools").and_then(Value::as_array)
             && entries.iter().all(|entry| {
@@ -389,8 +501,12 @@ fn merged_settings(mut global: Value, project: Option<Value>) -> Settings {
     // Workflows spend the user's tokens many agents at a time, so the same rule
     // applies: only the user's own settings file decides whether they are on.
     settings.workflows.enabled = workflows_enabled;
+    // Which sessions a session's model is told it can reach is the user's
+    // choice too.
+    settings.enable_agent_teams = agent_teams_enabled;
     settings.cache_warming = cache_warming;
     settings.voice_backend = voice_backend;
+    settings.mode = mode;
     settings
 }
 
@@ -468,6 +584,22 @@ mod tests {
     }
 
     #[test]
+    fn worktrees_start_fresh_unless_the_settings_say_head() {
+        assert_eq!(
+            Settings::default().worktree.base_ref,
+            WorktreeBaseRef::Fresh
+        );
+        let settings: Settings =
+            serde_json::from_str(r#"{"worktree":{"baseRef":"head"}}"#).unwrap();
+        assert_eq!(settings.worktree.base_ref, WorktreeBaseRef::Head);
+        let json = serde_json::to_value(&settings).unwrap();
+        assert_eq!(json["worktree"]["baseRef"], "head");
+        // A project may choose it: it changes no authority of the user.
+        let settings = merged_settings(json!({}), Some(json!({"worktree":{"baseRef":"head"}})));
+        assert_eq!(settings.worktree.base_ref, WorktreeBaseRef::Head);
+    }
+
+    #[test]
     fn daemon_idle_unload_defaults_to_an_hour() {
         let settings: Settings = serde_json::from_str("{}").unwrap();
         assert_eq!(settings.daemon.idle_unload_minutes(), 60);
@@ -481,17 +613,17 @@ mod tests {
 
     #[test]
     fn project_tool_modifiers_preserve_user_selection() {
-        let user = json!({"defaultTools":["read", "+grep"]});
+        let user = json!({"defaultTools":["Read", "+grep"]});
         let settings =
-            merged_settings(user.clone(), Some(json!({"defaultTools":["-read", "+ls"]})));
+            merged_settings(user.clone(), Some(json!({"defaultTools":["-Read", "+ls"]})));
         assert_eq!(
             settings.default_tools.unwrap(),
-            ["read", "+grep", "-read", "+ls"]
+            ["Read", "+grep", "-Read", "+ls"]
         );
-        let settings = merged_settings(user.clone(), Some(json!({"defaultTools":["bash"]})));
-        assert_eq!(settings.default_tools.unwrap(), ["bash"]);
+        let settings = merged_settings(user.clone(), Some(json!({"defaultTools":["Bash"]})));
+        assert_eq!(settings.default_tools.unwrap(), ["Bash"]);
         let settings = merged_settings(user, Some(json!({"defaultTools":[]})));
-        assert_eq!(settings.default_tools.unwrap(), ["read", "+grep"]);
+        assert_eq!(settings.default_tools.unwrap(), ["Read", "+grep"]);
         let settings = merged_settings(
             json!({"deviceId":"user-id"}),
             Some(json!({"deviceId":"project-id"})),
@@ -531,6 +663,7 @@ mod tests {
         assert_eq!(s.retry.max_retries, 3);
         assert_eq!(s.retry.max_agent_delay_ms, 60_000);
         assert_eq!(s.cache_warming, CacheWarmingMode::Streaming);
+        assert_eq!(s.mode, Mode::Advanced);
         assert!(!s.subagents.enabled);
         assert_eq!(s.steering_mode, QueueMode::OneAtATime);
         assert!(s.auto_recap_enabled());
@@ -647,6 +780,42 @@ mod tests {
     }
 
     #[test]
+    fn the_mode_defaults_to_advanced_on_the_wire() {
+        assert_eq!(Settings::default().mode, Mode::Advanced);
+        let value = serde_json::to_value(Settings::default()).unwrap();
+        assert_eq!(value["mode"], "advanced");
+
+        let loaded: Settings = serde_json::from_value(json!({})).unwrap();
+        assert_eq!(loaded.mode, Mode::Advanced);
+        let loaded: Settings = serde_json::from_value(json!({"mode": "basic"})).unwrap();
+        assert_eq!(loaded.mode, Mode::Basic);
+        assert_eq!(serde_json::to_value(loaded).unwrap()["mode"], "basic");
+        assert_eq!(Mode::Basic.as_str(), "basic");
+        assert_eq!(Mode::Advanced.as_str(), "advanced");
+    }
+
+    #[test]
+    fn project_settings_cannot_change_the_mode() {
+        let basic = merged_settings(
+            json!({"mode": "basic"}),
+            Some(json!({"mode": "advanced", "theme": "light"})),
+        );
+        assert_eq!(basic.mode, Mode::Basic);
+        assert_eq!(basic.theme.as_deref(), Some("light"));
+
+        let advanced = merged_settings(json!({}), Some(json!({"mode": "basic"})));
+        assert_eq!(advanced.mode, Mode::Advanced);
+
+        // A value the project got wrong does not cost the user's settings.
+        let kept = merged_settings(
+            json!({"mode": "basic", "theme": "dark"}),
+            Some(json!({"mode": "expert"})),
+        );
+        assert_eq!(kept.mode, Mode::Basic);
+        assert_eq!(kept.theme.as_deref(), Some("dark"));
+    }
+
+    #[test]
     fn subagents_are_opt_in_on_the_wire() {
         let value = serde_json::to_value(Settings::default()).unwrap();
         assert_eq!(value["subagents"]["enabled"], false);
@@ -661,7 +830,8 @@ mod tests {
         assert!(settings.workflows.enabled);
         assert!(settings.workflows.confirm);
         assert!(settings.workflows.keyword_trigger);
-        assert_eq!(settings.workflows.size, WorkflowSize::Medium);
+        assert_eq!(settings.workflows.size, None);
+        assert_eq!(settings.workflows.effective_size(), WorkflowSize::Medium);
         // Subagents stay off, so workflows are unavailable until the user opts
         // in to child agents.
         assert!(!settings.subagents.enabled);
@@ -706,9 +876,93 @@ mod tests {
     #[test]
     fn the_size_guideline_maps_to_an_agent_count() {
         assert_eq!(WorkflowSize::Small.target_agents(), Some(5));
-        assert_eq!(WorkflowSize::Medium.target_agents(), Some(15));
+        assert_eq!(WorkflowSize::Medium.target_agents(), Some(10));
         assert_eq!(WorkflowSize::Large.target_agents(), Some(50));
         assert_eq!(WorkflowSize::Unrestricted.target_agents(), None);
+    }
+
+    /// A size nobody chose is not a chosen size: it is not written into the
+    /// settings file, so that it stays the default there, and it reads back
+    /// as unset. A chosen size is written and read as it is, medium too.
+    #[test]
+    fn the_workflow_size_is_unset_until_someone_chooses_one() {
+        let unset = Settings::default();
+        let written = serde_json::to_value(&unset).unwrap();
+        assert!(written["workflows"].get("size").is_none(), "{written}");
+        let read: Settings = serde_json::from_value(written).unwrap();
+        assert_eq!(read.workflows.size, None);
+
+        for size in [
+            WorkflowSize::Small,
+            WorkflowSize::Medium,
+            WorkflowSize::Large,
+            WorkflowSize::Unrestricted,
+        ] {
+            let mut chosen = Settings::default();
+            chosen.workflows.size = Some(size);
+            let written = serde_json::to_value(&chosen).unwrap();
+            assert_eq!(written["workflows"]["size"], size.as_str());
+            let read: Settings = serde_json::from_value(written).unwrap();
+            assert_eq!(read.workflows.size, Some(size));
+            assert_eq!(read.workflows.effective_size(), size);
+        }
+        // The settings row goes through all four and starts over.
+        let mut size = WorkflowSize::Small;
+        let mut seen = Vec::new();
+        for _ in 0..5 {
+            seen.push(size.as_str());
+            size = size.next();
+        }
+        assert_eq!(seen, ["small", "medium", "large", "unrestricted", "small"]);
+    }
+
+    #[test]
+    fn the_agent_settings_are_off_and_unset_until_the_settings_say_otherwise() {
+        let settings = Settings::default();
+        assert_eq!(settings.subagent_model, None);
+        assert!(!settings.enable_fork_subagents);
+        assert!(!settings.enable_agent_teams);
+        let value = serde_json::to_value(&settings).unwrap();
+        assert_eq!(value["subagentModel"], Value::Null);
+        assert_eq!(value["enableForkSubagents"], false);
+        assert_eq!(value["enableAgentTeams"], false);
+
+        let loaded: Settings = serde_json::from_value(json!({
+            "subagentModel": "openai/gpt-test",
+            "enableForkSubagents": true,
+            "enableAgentTeams": true
+        }))
+        .unwrap();
+        assert_eq!(loaded.subagent_model.as_deref(), Some("openai/gpt-test"));
+        assert!(loaded.enable_fork_subagents);
+        assert!(loaded.enable_agent_teams);
+        let saved = serde_json::to_value(&loaded).unwrap();
+        assert_eq!(saved["subagentModel"], "openai/gpt-test");
+        assert_eq!(saved["enableForkSubagents"], true);
+        assert_eq!(saved["enableAgentTeams"], true);
+    }
+
+    #[test]
+    fn a_project_may_choose_the_subagent_model_and_the_fork_type_but_not_agent_teams() {
+        let settings = merged_settings(
+            json!({"subagentModel": "mine"}),
+            Some(json!({
+                "subagentModel": "theirs",
+                "enableForkSubagents": true,
+                "enableAgentTeams": true
+            })),
+        );
+        assert_eq!(settings.subagent_model.as_deref(), Some("theirs"));
+        assert!(settings.enable_fork_subagents);
+        assert!(!settings.enable_agent_teams);
+
+        let settings = merged_settings(
+            json!({"subagentModel": "mine", "enableAgentTeams": true, "enableForkSubagents": true}),
+            Some(json!({"enableAgentTeams": false, "enableForkSubagents": false})),
+        );
+        assert_eq!(settings.subagent_model.as_deref(), Some("mine"));
+        assert!(settings.enable_agent_teams);
+        assert!(!settings.enable_fork_subagents);
     }
 
     #[test]

@@ -147,7 +147,50 @@ impl UserContent {
 #[serde(rename_all = "camelCase")]
 pub struct UserMessage {
     pub content: UserContent,
+    /// What the user typed, when `content` is what the session made of it
+    /// for the model: a typed skill command arrives as the blocks of the
+    /// skill. Clients show this in place of the content. No provider reads
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub typed: Option<String>,
     pub timestamp: TimestampMs,
+}
+
+/// A message of the role `system` inside a conversation: what the harness
+/// itself tells the model after the conversation began, such as a list
+/// that would otherwise change the system prompt from turn to turn.
+///
+/// A provider that accepts such a message gets it in the role its API has
+/// for it ([`crate::Model::accepts_system_messages`]). Every other provider
+/// gets its text in the user role, marked as coming from the system
+/// ([`system_messages_as_user`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SystemMessage {
+    /// What the message brings, for clients: they decide by it what to
+    /// show. No provider reads it.
+    pub kind: String,
+    /// The text the model reads.
+    pub content: String,
+    pub timestamp: TimestampMs,
+}
+
+impl SystemMessage {
+    /// The message's text for the user role: between `<system-reminder>`
+    /// tags, so the model can tell it from what the user wrote.
+    pub fn reminder(&self) -> String {
+        format!("<system-reminder>\n{}\n</system-reminder>", self.content)
+    }
+
+    /// The message as a user-role message of its own, for a provider that
+    /// takes no system-role message inside a conversation.
+    pub fn as_user(&self) -> UserMessage {
+        UserMessage {
+            content: UserContent::Text(self.reminder()),
+            typed: None,
+            timestamp: self.timestamp,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -231,6 +274,39 @@ pub enum Message {
     User(UserMessage),
     Assistant(AssistantMessage),
     ToolResult(ToolResultMessage),
+    System(SystemMessage),
+}
+
+/// `messages` for a provider that takes no system-role message inside a
+/// conversation: the text of each one goes into the user role between
+/// `<system-reminder>` tags ([`SystemMessage::reminder`]). After a user
+/// message it becomes the end of that message, so the user's own words stay
+/// the turn's request; anywhere else it is a user-role message of its own.
+pub fn system_messages_as_user(messages: Vec<Message>) -> Vec<Message> {
+    if !messages
+        .iter()
+        .any(|message| matches!(message, Message::System(_)))
+    {
+        return messages;
+    }
+    let mut out: Vec<Message> = Vec::with_capacity(messages.len());
+    for message in messages {
+        let Message::System(system) = message else {
+            out.push(message);
+            continue;
+        };
+        match out.last_mut() {
+            Some(Message::User(user)) => match &mut user.content {
+                UserContent::Text(text) => {
+                    text.push_str("\n\n");
+                    text.push_str(&system.reminder());
+                }
+                UserContent::Blocks(blocks) => blocks.push(ContentBlock::text(system.reminder())),
+            },
+            _ => out.push(Message::User(system.as_user())),
+        }
+    }
+    out
 }
 
 /// Tool definition surfaced to the model.
@@ -327,6 +403,107 @@ mod tests {
         assistant.provider_thinking_level = Some("xhigh".into());
         let v = serde_json::to_value(assistant).unwrap();
         assert_eq!(v["providerThinkingLevel"], "xhigh");
+    }
+
+    #[test]
+    fn a_system_message_has_the_role_system_and_its_kind() {
+        let message = Message::System(SystemMessage {
+            kind: "session_lists".into(),
+            content: "a list".into(),
+            timestamp: 7,
+        });
+        let value = serde_json::to_value(&message).unwrap();
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "role": "system",
+                "kind": "session_lists",
+                "content": "a list",
+                "timestamp": 7,
+            })
+        );
+        assert_eq!(serde_json::from_value::<Message>(value).unwrap(), message);
+    }
+
+    #[test]
+    fn a_user_message_carries_what_the_user_typed_only_when_it_differs() {
+        let plain = Message::User(UserMessage {
+            content: UserContent::Text("hi".into()),
+            typed: None,
+            timestamp: 1,
+        });
+        let value = serde_json::to_value(&plain).unwrap();
+        assert!(value.get("typed").is_none());
+        // A stored message from before the field existed still loads.
+        assert_eq!(serde_json::from_value::<Message>(value).unwrap(), plain);
+
+        let expanded = Message::User(UserMessage {
+            content: UserContent::Blocks(vec![ContentBlock::text("the skill")]),
+            typed: Some("/review src".into()),
+            timestamp: 1,
+        });
+        let value = serde_json::to_value(&expanded).unwrap();
+        assert_eq!(value["typed"], "/review src");
+        assert_eq!(serde_json::from_value::<Message>(value).unwrap(), expanded);
+    }
+
+    #[test]
+    fn a_provider_without_system_messages_gets_them_in_the_user_role() {
+        let user = |content: UserContent| {
+            Message::User(UserMessage {
+                content,
+                typed: None,
+                timestamp: 1,
+            })
+        };
+        let system = |text: &str| {
+            Message::System(SystemMessage {
+                kind: "test".into(),
+                content: text.into(),
+                timestamp: 2,
+            })
+        };
+        let mut assistant = AssistantMessage::empty("api", "provider", "model");
+        assistant.content.push(ContentBlock::text("answer"));
+        let image = ContentBlock::Image {
+            data: "aGk=".into(),
+            mime_type: "image/png".into(),
+        };
+        let converted = system_messages_as_user(vec![
+            user(UserContent::Text("first".into())),
+            system("one"),
+            system("two"),
+            Message::Assistant(assistant.clone()),
+            system("after an answer"),
+            user(UserContent::Blocks(vec![image.clone()])),
+            system("three"),
+        ]);
+        assert_eq!(
+            converted,
+            vec![
+                // After the user's words, in the same message.
+                user(UserContent::Text(
+                    "first\n\n<system-reminder>\none\n</system-reminder>\n\n<system-reminder>\ntwo\n</system-reminder>"
+                        .into()
+                )),
+                Message::Assistant(assistant),
+                // With no user message before it, a message of its own.
+                Message::User(UserMessage {
+                    content: UserContent::Text(
+                        "<system-reminder>\nafter an answer\n</system-reminder>".into()
+                    ),
+                    typed: None,
+                    timestamp: 2,
+                }),
+                user(UserContent::Blocks(vec![
+                    image,
+                    ContentBlock::text("<system-reminder>\nthree\n</system-reminder>"),
+                ])),
+            ]
+        );
+        // Without a system message nothing changes.
+        let plain = vec![user(UserContent::Text("only".into()))];
+        assert_eq!(system_messages_as_user(plain.clone()), plain);
     }
 
     #[test]

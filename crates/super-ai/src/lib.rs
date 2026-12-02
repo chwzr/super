@@ -29,8 +29,9 @@ pub use registry::Registry;
 pub use stream::stream_simple;
 pub use stream::{ResolvedCredential, StreamOptions, ToolChoice, Transport};
 pub use types::{
-    AssistantMessage, ContentBlock, Context, Cost, Message, StopReason, ThinkingLevel, TimestampMs,
-    ToolCall, ToolDef, ToolResultMessage, Usage, UserContent, UserMessage, now_ms,
+    AssistantMessage, ContentBlock, Context, Cost, Message, StopReason, SystemMessage,
+    ThinkingLevel, TimestampMs, ToolCall, ToolDef, ToolResultMessage, Usage, UserContent,
+    UserMessage, now_ms, system_messages_as_user,
 };
 
 /// Trim a provider error body for display.

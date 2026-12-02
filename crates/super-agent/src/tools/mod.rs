@@ -1,8 +1,15 @@
+pub mod arguments;
 pub mod bash;
+pub mod command_check;
+pub mod command_rules;
 pub mod edit;
+pub mod files;
+pub mod image;
 pub mod mutation_queue;
 pub mod path;
+pub mod pdf;
 pub mod read;
+pub mod read_only;
 pub mod shell;
 pub mod truncate;
 pub mod write;

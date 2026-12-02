@@ -251,7 +251,12 @@ fn scan_jsonl_metadata(
         if title.is_none()
             && let Some(AgentMessage::User(user)) = convert(&value)
         {
-            title = Some(user.content.as_text().chars().take(120).collect());
+            title = Some(
+                super_coding::shown_user_text(&user)
+                    .chars()
+                    .take(120)
+                    .collect(),
+            );
         }
         if session.is_some() && title.is_some() {
             break;

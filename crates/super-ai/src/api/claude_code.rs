@@ -215,6 +215,7 @@ mod tests {
             openai_responses_input: None,
             messages: vec![Message::User(UserMessage {
                 content: UserContent::Text(prompt.into()),
+                typed: None,
                 timestamp: now_ms(),
             })],
             tools: vec![],

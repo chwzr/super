@@ -460,8 +460,13 @@ fn build_request(model: &Model, context: &Context, options: &StreamOptions) -> V
     }
 
     let mut messages: Vec<Value> = Vec::new();
+    // System messages wait here until the assistant turn after them, or
+    // the end: the API takes one only right after a user turn and right
+    // before an assistant turn or the end.
+    let mut waiting: Vec<&str> = Vec::new();
     for message in &context.messages {
         match message {
+            Message::System(system) => waiting.push(&system.content),
             Message::User(user) => {
                 let content = match &user.content {
                     UserContent::Text(t) => json!([{ "type": "text", "text": t }]),
@@ -510,6 +515,7 @@ fn build_request(model: &Model, context: &Context, options: &StreamOptions) -> V
                     }
                 }
                 if !content.is_empty() {
+                    push_system_messages(&mut messages, &mut waiting);
                     if managed_effort
                         && assistant.api == "anthropic-messages"
                         && assistant.provider == model.provider
@@ -548,13 +554,15 @@ fn build_request(model: &Model, context: &Context, options: &StreamOptions) -> V
         }
     }
 
-    // Cache breakpoint on the final message so the conversation prefix caches.
+    // Cache breakpoint on the final message so the conversation prefix
+    // caches. A system message after it takes no breakpoint of its own.
     if let Some(last) = messages.last_mut()
         && let Some(parts) = last["content"].as_array_mut()
         && let Some(last_part) = parts.last_mut()
     {
         last_part["cache_control"] = json!({"type": "ephemeral"});
     }
+    push_system_messages(&mut messages, &mut waiting);
 
     if managed_effort {
         messages.push(json!({
@@ -566,6 +574,33 @@ fn build_request(model: &Model, context: &Context, options: &StreamOptions) -> V
 
     body["messages"] = Value::Array(messages);
     body
+}
+
+/// Put the system messages that wait into the request, as one message of
+/// the role `system` after the user turn before them. Where no user turn is
+/// before them (the conversation starts with them, or an assistant turn
+/// is), the API takes no system message, so their text goes out in the user
+/// role.
+fn push_system_messages(messages: &mut Vec<Value>, waiting: &mut Vec<&str>) {
+    if waiting.is_empty() {
+        return;
+    }
+    let text = waiting.join("\n\n");
+    waiting.clear();
+    if messages.last().is_some_and(|last| last["role"] == "user") {
+        messages.push(json!({"role": "system", "content": text}));
+    } else {
+        let reminder = crate::types::SystemMessage {
+            kind: String::new(),
+            content: text,
+            timestamp: 0,
+        }
+        .reminder();
+        messages.push(json!({
+            "role": "user",
+            "content": [{"type": "text", "text": reminder}],
+        }));
+    }
 }
 
 fn user_block(block: &ContentBlock) -> Option<Value> {
@@ -733,11 +768,13 @@ mod tests {
             messages: vec![
                 Message::User(UserMessage {
                     content: UserContent::Text("first".into()),
+                    typed: None,
                     timestamp: 1,
                 }),
                 Message::Assistant(previous),
                 Message::User(UserMessage {
                     content: UserContent::Text("next".into()),
+                    typed: None,
                     timestamp: 2,
                 }),
             ],
@@ -764,6 +801,188 @@ mod tests {
         assert_eq!(body["messages"][4]["output_config"]["effort"], "xhigh");
         assert!(beta_features(&model, false, false).contains(&MID_CONVERSATION_OUTPUT_CONFIG_BETA));
         assert!(beta_features(&model, false, false).contains(&THINKING_BINDING_CONTROLS_BETA));
+    }
+
+    fn user(text: &str) -> Message {
+        Message::User(UserMessage {
+            content: UserContent::Text(text.into()),
+            typed: None,
+            timestamp: 1,
+        })
+    }
+
+    fn system(text: &str) -> Message {
+        Message::System(crate::types::SystemMessage {
+            kind: "test".into(),
+            content: text.into(),
+            timestamp: 1,
+        })
+    }
+
+    /// An assistant message of the test model.
+    fn assistant() -> AssistantMessage {
+        let model = model(OpenAICompat::default());
+        AssistantMessage::empty(&model.api, &model.provider, &model.id)
+    }
+
+    fn answer(text: &str) -> Message {
+        let mut message = assistant();
+        if !text.is_empty() {
+            message.content.push(ContentBlock::text(text));
+        }
+        Message::Assistant(message)
+    }
+
+    /// Each message of a request as its role, and for a system message its
+    /// text or the effort it sets.
+    fn roles(body: &Value) -> Vec<String> {
+        body["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|message| {
+                let role = message["role"].as_str().unwrap();
+                match (
+                    role,
+                    message["content"].as_str(),
+                    message["output_config"]["effort"].as_str(),
+                ) {
+                    ("system", Some(text), _) => format!("system:{text}"),
+                    ("system", None, Some(effort)) => format!("effort:{effort}"),
+                    _ => role.to_string(),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_system_message_follows_the_user_turn_and_comes_before_the_assistant_turn() {
+        let model = model(OpenAICompat::default());
+        let request = |messages: Vec<Message>| {
+            build_request(
+                &model,
+                &Context {
+                    messages,
+                    ..Default::default()
+                },
+                &StreamOptions::default(),
+            )
+        };
+
+        // After the user's message, as the last message of the request.
+        let body = request(vec![user("first"), system("a list")]);
+        assert_eq!(roles(&body), ["user", "system:a list"]);
+        // The cache breakpoint stays on the user's message.
+        assert_eq!(
+            body["messages"][0]["content"][0]["cache_control"]["type"],
+            "ephemeral"
+        );
+        assert!(body["messages"][1].get("cache_control").is_none());
+
+        // Kept in its place once an assistant turn follows it, and two in a
+        // row are one message.
+        let body = request(vec![
+            user("first"),
+            system("a list"),
+            system("a note"),
+            answer("done"),
+            user("next"),
+        ]);
+        assert_eq!(
+            roles(&body),
+            ["user", "system:a list\n\na note", "assistant", "user"]
+        );
+
+        // A user message right after it would be refused, so it moves
+        // behind the user messages: here the turn between them said
+        // nothing and is left out.
+        let body = request(vec![
+            user("first"),
+            system("a list"),
+            answer(""),
+            user("again"),
+        ]);
+        assert_eq!(roles(&body), ["user", "user", "system:a list"]);
+
+        // After a tool result, which is a user turn too.
+        let mut call = assistant();
+        call.content
+            .push(ContentBlock::ToolCall(crate::types::ToolCall {
+                id: "toolu_1".into(),
+                name: "Bash".into(),
+                arguments: json!({}),
+                thought_signature: None,
+            }));
+        let body = request(vec![
+            user("first"),
+            Message::Assistant(call),
+            Message::ToolResult(crate::types::ToolResultMessage {
+                tool_call_id: "toolu_1".into(),
+                tool_name: "Bash".into(),
+                content: vec![ContentBlock::text("ok")],
+                details: None,
+                usage: None,
+                is_error: false,
+                timestamp: 1,
+            }),
+            system("a note"),
+        ]);
+        assert_eq!(roles(&body), ["user", "assistant", "user", "system:a note"]);
+
+        // One that comes first waits for the user turn after it.
+        let body = request(vec![system("too early"), user("first")]);
+        assert_eq!(roles(&body), ["user", "system:too early"]);
+        // With no user turn before it the API takes none: its text goes
+        // out in the user role.
+        let body = request(vec![system("alone")]);
+        assert_eq!(roles(&body), ["user"]);
+        assert_eq!(
+            body["messages"][0]["content"][0]["text"],
+            "<system-reminder>\nalone\n</system-reminder>"
+        );
+        let body = request(vec![user("first"), answer("done"), system("late")]);
+        assert_eq!(roles(&body), ["user", "assistant", "user"]);
+    }
+
+    #[test]
+    fn a_system_message_stands_before_the_effort_of_the_turn_after_it() {
+        let model = model(OpenAICompat {
+            supports_mid_convo_effort: Some(true),
+            force_adaptive_thinking: Some(true),
+            ..Default::default()
+        });
+        let mut previous = assistant();
+        previous.content.push(ContentBlock::text("answer"));
+        previous.provider_thinking_level = Some("low".into());
+        let body = build_request(
+            &model,
+            &Context {
+                messages: vec![
+                    user("first"),
+                    system("a list"),
+                    Message::Assistant(previous),
+                    user("next"),
+                    system("a note"),
+                ],
+                ..Default::default()
+            },
+            &StreamOptions {
+                reasoning: crate::ThinkingLevel::High,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            roles(&body),
+            [
+                "user",
+                "system:a list",
+                "effort:low",
+                "assistant",
+                "user",
+                "system:a note",
+                "effort:high"
+            ]
+        );
     }
 
     #[test]

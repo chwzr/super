@@ -21,15 +21,16 @@
 //! # Ordering
 //!
 //! One writer task owns the output side, so responses and events never
-//! interleave halfway through a line.
+//! interleave halfway through a line. The answer to `abort` comes after every
+//! event of the turn it ended.
 
-use crate::protocol::{ProtocolError, Response, decode_request};
-use crate::session::Session;
+use crate::protocol::{Command, ProtocolError, Response, decode_request};
+use crate::session::{EventStream, Session};
 use futures::{SinkExt as _, StreamExt as _};
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt as _, AsyncRead, AsyncWrite, AsyncWriteExt as _, BufReader};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 /// Serve one session on this process's standard input and output.
 pub async fn serve_stdio(session: Arc<Session>) -> anyhow::Result<()> {
@@ -60,15 +61,11 @@ where
         }
     });
 
-    let events_tx = lines_tx.clone();
-    let mut events = session.events();
-    let event_pump = tokio::spawn(async move {
-        while let Some(event) = events.recv().await {
-            if events_tx.send(event.to_line()).is_err() {
-                break;
-            }
-        }
-    });
+    let events = session.events();
+    // A session created with `defer_stored_work` starts what it stored now
+    // that its events reach the client.
+    session.resume_stored_work();
+    let (event_pump, flush) = pump_events(events, lines_tx.clone());
 
     // `read_line` splits on `\n` only, which is exactly the framing rule.
     let mut reader = BufReader::new(input);
@@ -87,7 +84,7 @@ where
         if trimmed.trim().is_empty() {
             continue;
         }
-        dispatch(&session, trimmed, &lines_tx);
+        dispatch(&session, trimmed, &lines_tx, &flush);
     }
 
     drop(lines_tx);
@@ -137,15 +134,9 @@ async fn serve_websocket_connection(
         let _ = sink.close().await;
     });
 
-    let events_tx = lines_tx.clone();
-    let mut events = session.events();
-    let event_pump = tokio::spawn(async move {
-        while let Some(event) = events.recv().await {
-            if events_tx.send(event.to_line()).is_err() {
-                break;
-            }
-        }
-    });
+    let events = session.events();
+    session.resume_stored_work();
+    let (event_pump, flush) = pump_events(events, lines_tx.clone());
 
     while let Some(message) = source.next().await {
         match message? {
@@ -156,11 +147,11 @@ async fn serve_websocket_connection(
                     if line.trim().is_empty() {
                         continue;
                     }
-                    dispatch(&session, line, &lines_tx);
+                    dispatch(&session, line, &lines_tx, &flush);
                 }
             }
             Message::Binary(bytes) => match std::str::from_utf8(&bytes) {
-                Ok(text) => dispatch(&session, text.trim(), &lines_tx),
+                Ok(text) => dispatch(&session, text.trim(), &lines_tx, &flush),
                 Err(error) => {
                     let _ = lines_tx.send(error_line("parse", error));
                 }
@@ -176,19 +167,65 @@ async fn serve_websocket_connection(
     Ok(())
 }
 
+/// Forward the session's events to `out`. Each request sent on the returned
+/// channel is answered once every event already sent has been forwarded.
+fn pump_events(
+    mut events: EventStream,
+    out: mpsc::UnboundedSender<String>,
+) -> (
+    tokio::task::JoinHandle<()>,
+    mpsc::UnboundedSender<oneshot::Sender<()>>,
+) {
+    let (flush_tx, mut flush_rx) = mpsc::unbounded_channel::<oneshot::Sender<()>>();
+    let pump = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                biased;
+                Some(done) = flush_rx.recv() => {
+                    while let Some(event) = events.try_recv() {
+                        let _ = out.send(event.to_line());
+                    }
+                    let _ = done.send(());
+                }
+                event = events.recv() => {
+                    let Some(event) = event else { break };
+                    if out.send(event.to_line()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    (pump, flush_tx)
+}
+
 /// Decode one line and run it, replying on `out`.
-fn dispatch(session: &Arc<Session>, line: &str, out: &mpsc::UnboundedSender<String>) {
+fn dispatch(
+    session: &Arc<Session>,
+    line: &str,
+    out: &mpsc::UnboundedSender<String>,
+    flush: &mpsc::UnboundedSender<oneshot::Sender<()>>,
+) {
     match decode_request(line) {
         Ok(request) => {
             let session = session.clone();
             let out = out.clone();
+            let flush = flush.clone();
             tokio::spawn(async move {
+                let ends_turn = matches!(request.command, Command::Abort {});
                 let response = session.execute_with_id(request.command, request.id).await;
+                if ends_turn {
+                    // The events of the turn it ended go out first.
+                    let (done, flushed) = oneshot::channel();
+                    if flush.send(done).is_ok() {
+                        let _ = flushed.await;
+                    }
+                }
                 let _ = out.send(encode(&response));
             });
         }
         Err(error) => {
-            let _ = out.send(error_line("parse", error));
+            let _ = out.send(encode(&crate::protocol::parse_failure(line, &error)));
         }
     }
 }

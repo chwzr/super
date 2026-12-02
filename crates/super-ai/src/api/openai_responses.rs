@@ -1080,6 +1080,15 @@ pub(crate) fn response_input(context: &Context) -> Vec<Value> {
     let mut input = context.openai_responses_input.clone().unwrap_or_default();
     for message in &context.messages {
         match message {
+            // What the harness says inside the conversation is a developer
+            // message, the role above the user's.
+            Message::System(system) => {
+                input.push(json!({
+                    "type": "message",
+                    "role": "developer",
+                    "content": [{"type": "input_text", "text": system.content}],
+                }));
+            }
             Message::User(user) => {
                 let content = match &user.content {
                     UserContent::Text(t) => json!([{ "type": "input_text", "text": t }]),
@@ -1330,6 +1339,40 @@ mod request_tests {
             )
             .unwrap(),
             "wss://resource.openai.azure.com/openai/v1/responses"
+        );
+    }
+
+    #[test]
+    fn a_system_message_is_a_developer_message_in_its_place() {
+        let context = Context {
+            messages: vec![
+                Message::User(crate::UserMessage {
+                    content: UserContent::Text("first".into()),
+                    typed: None,
+                    timestamp: 1,
+                }),
+                Message::System(crate::SystemMessage {
+                    kind: "test".into(),
+                    content: "a list".into(),
+                    timestamp: 1,
+                }),
+            ],
+            ..Default::default()
+        };
+        assert_eq!(
+            Value::Array(response_input(&context)),
+            json!([
+                {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{"type": "input_text", "text": "first"}],
+                },
+                {
+                    "type": "message",
+                    "role": "developer",
+                    "content": [{"type": "input_text", "text": "a list"}],
+                },
+            ])
         );
     }
 
@@ -1684,6 +1727,7 @@ mod request_tests {
             openai_responses_input: None,
             messages: vec![Message::User(crate::UserMessage {
                 content: UserContent::Text("hi".into()),
+                typed: None,
                 timestamp: 1,
             })],
             tools: vec![crate::types::ToolDef {
@@ -1853,6 +1897,7 @@ mod request_tests {
         responses_model.provider = provider.into();
         let first_user = Message::User(crate::UserMessage {
             content: UserContent::Text("hi".into()),
+            typed: None,
             timestamp: 1,
         });
         let context = Context {
@@ -1885,6 +1930,7 @@ mod request_tests {
                 Message::Assistant(first.clone()),
                 Message::User(crate::UserMessage {
                     content: UserContent::Text("again".into()),
+                    typed: None,
                     timestamp: 2,
                 }),
             ],
@@ -1901,6 +1947,7 @@ mod request_tests {
             Message::Assistant(second.clone()),
             Message::User(crate::UserMessage {
                 content: UserContent::Text("full context".into()),
+                typed: None,
                 timestamp: 3,
             }),
         ]);
@@ -2019,6 +2066,7 @@ mod request_tests {
         codex.provider = "openai-codex".into();
         let first_user = Message::User(crate::UserMessage {
             content: UserContent::Text("hi".into()),
+            typed: None,
             timestamp: 1,
         });
         let context = Context {
@@ -2047,6 +2095,7 @@ mod request_tests {
                 Message::Assistant(first),
                 Message::User(crate::UserMessage {
                     content: UserContent::Text("again".into()),
+                    typed: None,
                     timestamp: 2,
                 }),
             ],

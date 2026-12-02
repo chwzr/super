@@ -447,6 +447,7 @@ mod tests {
             })]),
             messages: vec![crate::Message::User(UserMessage {
                 content: UserContent::Text("continue".into()),
+                typed: None,
                 timestamp: 1,
             })],
             tools: vec![ToolDef {
@@ -617,6 +618,7 @@ mod tests {
             openai_responses_input: None,
             messages: vec![crate::Message::User(UserMessage {
                 content: UserContent::Text("remember this".into()),
+                typed: None,
                 timestamp: 1,
             })],
             tools: vec![],
