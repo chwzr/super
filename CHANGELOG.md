@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.0 - 2026-12-03
+
 ### Added
 
 - A `mode` setting, with the values `advanced` (the default) and `basic`, in
