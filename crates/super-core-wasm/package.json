@@ -1,6 +1,6 @@
 {
   "name": "@chwzr/super-agent-sdk-wasm",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Full SUPER agent kernel running inside browser WebAssembly",
   "license": "MIT",
   "repository": {

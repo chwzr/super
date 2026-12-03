@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.1.1 - 2026-12-03
+
 ### Changed
 
 - Updated the built-in model catalog to Pi's list of 19 November 2026. Added
