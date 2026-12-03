@@ -5,7 +5,7 @@
       "name": "Claude Fable 5",
       "api": "anthropic-messages",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen",
+      "baseUrl": "https://opencode.ai/inference/anthropic",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -16,14 +16,14 @@
       },
       "contextWindow": 1000000,
       "maxTokens": 128000,
-      "compat": {
-        "supportsMidConvoSystemMessages": true,
-        "forceAdaptiveThinking": true
-      },
       "thinkingLevelMap": {
         "off": null,
         "xhigh": "xhigh",
         "max": "max"
+      },
+      "compat": {
+        "forceAdaptiveThinking": true,
+        "supportsMidConvoSystemMessages": true
       },
       "inputLimits": {
         "images": {
@@ -42,7 +42,7 @@
       "name": "Claude Fable 5.1",
       "api": "anthropic-messages",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen",
+      "baseUrl": "https://opencode.ai/inference/anthropic",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -53,14 +53,53 @@
       },
       "contextWindow": 1000000,
       "maxTokens": 128000,
-      "compat": {
-        "supportsMidConvoSystemMessages": true,
-        "forceAdaptiveThinking": true
-      },
       "thinkingLevelMap": {
         "off": null,
         "xhigh": "xhigh",
         "max": "max"
+      },
+      "compat": {
+        "forceAdaptiveThinking": true,
+        "supportsMidConvoSystemMessages": true,
+        "supportsMidConvoEffort": true
+      },
+      "inputLimits": {
+        "images": {
+          "resize": {
+            "maxWidth": 2000,
+            "maxHeight": 2000,
+            "maxBytes": 4718592,
+            "jpegQuality": 80
+          }
+        }
+      },
+      "type": "chat"
+    },
+    "chat:claude-fable-5-2": {
+      "id": "claude-fable-5-2",
+      "name": "Claude Fable 5.2",
+      "api": "anthropic-messages",
+      "provider": "opencode",
+      "baseUrl": "https://opencode.ai/inference/anthropic",
+      "reasoning": true,
+      "input": ["text", "image"],
+      "cost": {
+        "input": 8,
+        "output": 40,
+        "cacheRead": 0.2,
+        "cacheWrite": 10
+      },
+      "contextWindow": 1000000,
+      "maxTokens": 128000,
+      "thinkingLevelMap": {
+        "off": null,
+        "xhigh": "xhigh",
+        "max": "max"
+      },
+      "compat": {
+        "forceAdaptiveThinking": true,
+        "supportsMidConvoSystemMessages": true,
+        "supportsMidConvoEffort": true
       },
       "inputLimits": {
         "images": {
@@ -79,7 +118,7 @@
       "name": "Claude Haiku 4.5",
       "api": "anthropic-messages",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen",
+      "baseUrl": "https://opencode.ai/inference/anthropic",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -102,12 +141,59 @@
       },
       "type": "chat"
     },
+    "chat:claude-haiku-5-5": {
+      "id": "claude-haiku-5-5",
+      "name": "Claude Haiku 5.5",
+      "api": "anthropic-messages",
+      "provider": "opencode",
+      "baseUrl": "https://opencode.ai/inference/anthropic",
+      "reasoning": true,
+      "input": ["text", "image"],
+      "cost": {
+        "input": 0.1,
+        "output": 0.5,
+        "cacheRead": 0.01,
+        "cacheWrite": 0.125,
+        "tiers": [
+          {
+            "inputTokensAbove": 100000,
+            "input": 0.5,
+            "output": 2.5,
+            "cacheRead": 0.05,
+            "cacheWrite": 0.625
+          }
+        ]
+      },
+      "contextWindow": 1000000,
+      "maxTokens": 128000,
+      "thinkingLevelMap": {
+        "xhigh": "xhigh",
+        "max": "max"
+      },
+      "compat": {
+        "forceAdaptiveThinking": true,
+        "supportsTemperature": false,
+        "supportsMidConvoSystemMessages": true,
+        "supportsMidConvoEffort": true
+      },
+      "inputLimits": {
+        "images": {
+          "resize": {
+            "maxWidth": 2000,
+            "maxHeight": 2000,
+            "maxBytes": 4718592,
+            "jpegQuality": 80
+          }
+        }
+      },
+      "type": "chat"
+    },
     "chat:claude-opus-4-5": {
       "id": "claude-opus-4-5",
       "name": "Claude Opus 4.5",
       "api": "anthropic-messages",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen",
+      "baseUrl": "https://opencode.ai/inference/anthropic",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -135,7 +221,7 @@
       "name": "Claude Opus 4.6",
       "api": "anthropic-messages",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen",
+      "baseUrl": "https://opencode.ai/inference/anthropic",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -169,7 +255,7 @@
       "name": "Claude Opus 4.7",
       "api": "anthropic-messages",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen",
+      "baseUrl": "https://opencode.ai/inference/anthropic",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -205,7 +291,7 @@
       "name": "Claude Opus 4.8",
       "api": "anthropic-messages",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen",
+      "baseUrl": "https://opencode.ai/inference/anthropic",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -216,14 +302,14 @@
       },
       "contextWindow": 1000000,
       "maxTokens": 128000,
-      "compat": {
-        "supportsMidConvoSystemMessages": true,
-        "forceAdaptiveThinking": true,
-        "supportsTemperature": false
-      },
       "thinkingLevelMap": {
         "xhigh": "xhigh",
         "max": "max"
+      },
+      "compat": {
+        "forceAdaptiveThinking": true,
+        "supportsTemperature": false,
+        "supportsMidConvoSystemMessages": true
       },
       "inputLimits": {
         "images": {
@@ -242,7 +328,7 @@
       "name": "Claude Opus 5",
       "api": "anthropic-messages",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen",
+      "baseUrl": "https://opencode.ai/inference/anthropic",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -253,14 +339,15 @@
       },
       "contextWindow": 1000000,
       "maxTokens": 128000,
-      "compat": {
-        "supportsMidConvoSystemMessages": true,
-        "forceAdaptiveThinking": true,
-        "supportsTemperature": false
-      },
       "thinkingLevelMap": {
         "xhigh": "xhigh",
         "max": "max"
+      },
+      "compat": {
+        "forceAdaptiveThinking": true,
+        "supportsTemperature": false,
+        "supportsMidConvoSystemMessages": true,
+        "supportsMidConvoEffort": true
       },
       "inputLimits": {
         "images": {
@@ -279,7 +366,7 @@
       "name": "Claude Opus 5.5",
       "api": "anthropic-messages",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen",
+      "baseUrl": "https://opencode.ai/inference/anthropic",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -290,43 +377,17 @@
       },
       "contextWindow": 1000000,
       "maxTokens": 128000,
-      "compat": {
-        "supportsMidConvoSystemMessages": true,
-        "forceAdaptiveThinking": true,
-        "supportsTemperature": false
-      },
       "thinkingLevelMap": {
         "xhigh": "xhigh",
-        "max": "max"
+        "max": "max",
+        "off": null
       },
-      "inputLimits": {
-        "images": {
-          "resize": {
-            "maxWidth": 2000,
-            "maxHeight": 2000,
-            "maxBytes": 4718592,
-            "jpegQuality": 80
-          }
-        }
+      "compat": {
+        "forceAdaptiveThinking": true,
+        "supportsTemperature": false,
+        "supportsMidConvoSystemMessages": true,
+        "supportsMidConvoEffort": true
       },
-      "type": "chat"
-    },
-    "chat:claude-sonnet-4": {
-      "id": "claude-sonnet-4",
-      "name": "Claude Sonnet 4",
-      "api": "anthropic-messages",
-      "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen",
-      "reasoning": true,
-      "input": ["text", "image"],
-      "cost": {
-        "input": 3,
-        "output": 15,
-        "cacheRead": 0.3,
-        "cacheWrite": 3.75
-      },
-      "contextWindow": 200000,
-      "maxTokens": 64000,
       "inputLimits": {
         "images": {
           "resize": {
@@ -344,14 +405,23 @@
       "name": "Claude Sonnet 4.5",
       "api": "anthropic-messages",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen",
+      "baseUrl": "https://opencode.ai/inference/anthropic",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
         "input": 3,
         "output": 15,
         "cacheRead": 0.3,
-        "cacheWrite": 3.75
+        "cacheWrite": 3.75,
+        "tiers": [
+          {
+            "inputTokensAbove": 200000,
+            "input": 6,
+            "output": 22.5,
+            "cacheRead": 0.6,
+            "cacheWrite": 7.5
+          }
+        ]
       },
       "contextWindow": 200000,
       "maxTokens": 64000,
@@ -372,7 +442,7 @@
       "name": "Claude Sonnet 4.6",
       "api": "anthropic-messages",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen",
+      "baseUrl": "https://opencode.ai/inference/anthropic",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -406,7 +476,7 @@
       "name": "Claude Sonnet 5",
       "api": "anthropic-messages",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen",
+      "baseUrl": "https://opencode.ai/inference/anthropic",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -422,7 +492,8 @@
         "max": "max"
       },
       "compat": {
-        "forceAdaptiveThinking": true
+        "forceAdaptiveThinking": true,
+        "supportsTemperature": false
       },
       "inputLimits": {
         "images": {
@@ -441,25 +512,27 @@
       "name": "Claude Sonnet 5.5",
       "api": "anthropic-messages",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen",
+      "baseUrl": "https://opencode.ai/inference/anthropic",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
         "input": 2,
         "output": 10,
-        "cacheRead": 0.2,
+        "cacheRead": 0.1,
         "cacheWrite": 2.5
       },
       "contextWindow": 1000000,
       "maxTokens": 128000,
-      "compat": {
-        "supportsMidConvoSystemMessages": true,
-        "forceAdaptiveThinking": true,
-        "supportsTemperature": false
-      },
       "thinkingLevelMap": {
         "xhigh": "xhigh",
-        "max": "max"
+        "max": "max",
+        "off": null
+      },
+      "compat": {
+        "forceAdaptiveThinking": true,
+        "supportsTemperature": false,
+        "supportsMidConvoSystemMessages": true,
+        "supportsMidConvoEffort": true
       },
       "inputLimits": {
         "images": {
@@ -478,7 +551,7 @@
       "name": "Qwen3.5 Plus",
       "api": "anthropic-messages",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen",
+      "baseUrl": "https://opencode.ai/inference/anthropic",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -506,7 +579,7 @@
       "name": "Qwen3.6 Plus",
       "api": "anthropic-messages",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen",
+      "baseUrl": "https://opencode.ai/inference/anthropic",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -534,7 +607,7 @@
       "name": "Qwen3.8 Flash",
       "api": "anthropic-messages",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen",
+      "baseUrl": "https://opencode.ai/inference/anthropic",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -567,17 +640,8 @@
       "name": "Gemini 3 Flash",
       "api": "google-generative-ai",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/google/v1beta",
       "reasoning": true,
-      "thinkingLevelMap": {
-        "off": null,
-        "minimal": "minimal",
-        "low": "low",
-        "medium": "medium",
-        "high": "high",
-        "xhigh": null,
-        "max": null
-      },
       "input": ["text", "image"],
       "cost": {
         "input": 0.5,
@@ -587,6 +651,15 @@
       },
       "contextWindow": 1048576,
       "maxTokens": 65536,
+      "thinkingLevelMap": {
+        "off": null,
+        "minimal": "minimal",
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": null,
+        "max": null
+      },
       "inputLimits": {
         "images": {
           "resize": {
@@ -604,8 +677,26 @@
       "name": "Gemini 3.1 Pro Preview",
       "api": "google-generative-ai",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/google/v1beta",
       "reasoning": true,
+      "input": ["text", "image"],
+      "cost": {
+        "input": 2,
+        "output": 12,
+        "cacheRead": 0.2,
+        "cacheWrite": 0,
+        "tiers": [
+          {
+            "inputTokensAbove": 200000,
+            "input": 4,
+            "output": 18,
+            "cacheRead": 0.4,
+            "cacheWrite": 0
+          }
+        ]
+      },
+      "contextWindow": 1048576,
+      "maxTokens": 65536,
       "thinkingLevelMap": {
         "off": null,
         "minimal": null,
@@ -615,15 +706,6 @@
         "xhigh": null,
         "max": null
       },
-      "input": ["text", "image"],
-      "cost": {
-        "input": 2,
-        "output": 12,
-        "cacheRead": 0.2,
-        "cacheWrite": 0
-      },
-      "contextWindow": 1048576,
-      "maxTokens": 65536,
       "inputLimits": {
         "images": {
           "resize": {
@@ -641,17 +723,8 @@
       "name": "Gemini 3.5 Flash",
       "api": "google-generative-ai",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/google/v1beta",
       "reasoning": true,
-      "thinkingLevelMap": {
-        "off": null,
-        "minimal": "minimal",
-        "low": "low",
-        "medium": "medium",
-        "high": "high",
-        "xhigh": null,
-        "max": null
-      },
       "input": ["text", "image"],
       "cost": {
         "input": 1.5,
@@ -661,6 +734,15 @@
       },
       "contextWindow": 1048576,
       "maxTokens": 65536,
+      "thinkingLevelMap": {
+        "off": null,
+        "minimal": "minimal",
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": null,
+        "max": null
+      },
       "inputLimits": {
         "images": {
           "resize": {
@@ -678,17 +760,8 @@
       "name": "Gemini 3.5 Flash Lite",
       "api": "google-generative-ai",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/google/v1beta",
       "reasoning": true,
-      "thinkingLevelMap": {
-        "off": null,
-        "minimal": "minimal",
-        "low": "low",
-        "medium": "medium",
-        "high": "high",
-        "xhigh": null,
-        "max": null
-      },
       "input": ["text", "image"],
       "cost": {
         "input": 0.3,
@@ -698,6 +771,15 @@
       },
       "contextWindow": 1048576,
       "maxTokens": 65536,
+      "thinkingLevelMap": {
+        "off": null,
+        "minimal": "minimal",
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": null,
+        "max": null
+      },
       "inputLimits": {
         "images": {
           "resize": {
@@ -715,8 +797,17 @@
       "name": "Gemini 3.6 Flash",
       "api": "google-generative-ai",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/google/v1beta",
       "reasoning": true,
+      "input": ["text", "image"],
+      "cost": {
+        "input": 0.75,
+        "output": 3.75,
+        "cacheRead": 0.075,
+        "cacheWrite": 0
+      },
+      "contextWindow": 1048576,
+      "maxTokens": 65536,
       "thinkingLevelMap": {
         "off": null,
         "minimal": "minimal",
@@ -726,15 +817,6 @@
         "xhigh": null,
         "max": null
       },
-      "input": ["text", "image"],
-      "cost": {
-        "input": 1.5,
-        "output": 7.5,
-        "cacheRead": 0.15,
-        "cacheWrite": 0
-      },
-      "contextWindow": 1048576,
-      "maxTokens": 65536,
       "inputLimits": {
         "images": {
           "resize": {
@@ -752,8 +834,17 @@
       "name": "Gemini 3.7 Flash",
       "api": "google-generative-ai",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/google/v1beta",
       "reasoning": true,
+      "input": ["text", "image"],
+      "cost": {
+        "input": 0.75,
+        "output": 3.75,
+        "cacheRead": 0.075,
+        "cacheWrite": 0
+      },
+      "contextWindow": 1048576,
+      "maxTokens": 65536,
       "thinkingLevelMap": {
         "off": null,
         "minimal": null,
@@ -763,15 +854,6 @@
         "xhigh": null,
         "max": null
       },
-      "input": ["text", "image"],
-      "cost": {
-        "input": 1.5,
-        "output": 7.5,
-        "cacheRead": 0.15,
-        "cacheWrite": 0
-      },
-      "contextWindow": 1048576,
-      "maxTokens": 65536,
       "inputLimits": {
         "images": {
           "resize": {
@@ -789,8 +871,17 @@
       "name": "Gemini 3.8 Flash",
       "api": "google-generative-ai",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/google/v1beta",
       "reasoning": true,
+      "input": ["text", "image"],
+      "cost": {
+        "input": 0.75,
+        "output": 3.75,
+        "cacheRead": 0.075,
+        "cacheWrite": 0
+      },
+      "contextWindow": 1048576,
+      "maxTokens": 65536,
       "thinkingLevelMap": {
         "off": null,
         "minimal": null,
@@ -800,15 +891,154 @@
         "xhigh": null,
         "max": null
       },
+      "inputLimits": {
+        "images": {
+          "resize": {
+            "maxWidth": 2000,
+            "maxHeight": 2000,
+            "maxBytes": 4718592,
+            "jpegQuality": 80
+          }
+        }
+      },
+      "type": "chat"
+    },
+    "chat:gemini-4-argon": {
+      "id": "gemini-4-argon",
+      "name": "Gemini 4 Argon",
+      "api": "google-generative-ai",
+      "provider": "opencode",
+      "baseUrl": "https://opencode.ai/inference/google/v1beta",
+      "reasoning": true,
+      "input": ["text", "image"],
+      "cost": {
+        "input": 2,
+        "output": 10,
+        "cacheRead": 0.1,
+        "cacheWrite": 0
+      },
+      "contextWindow": 1048576,
+      "maxTokens": 65536,
+      "thinkingLevelMap": {
+        "off": null,
+        "minimal": null,
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": null,
+        "max": null
+      },
+      "inputLimits": {
+        "images": {
+          "resize": {
+            "maxWidth": 2000,
+            "maxHeight": 2000,
+            "maxBytes": 4718592,
+            "jpegQuality": 80
+          }
+        }
+      },
+      "type": "chat"
+    },
+    "chat:gemini-4-carbon": {
+      "id": "gemini-4-carbon",
+      "name": "Gemini 4 Carbon",
+      "api": "google-generative-ai",
+      "provider": "opencode",
+      "baseUrl": "https://opencode.ai/inference/google/v1beta",
+      "reasoning": true,
+      "input": ["text", "image"],
+      "cost": {
+        "input": 2,
+        "output": 10,
+        "cacheRead": 0.1,
+        "cacheWrite": 0
+      },
+      "contextWindow": 1048576,
+      "maxTokens": 65536,
+      "thinkingLevelMap": {
+        "off": null,
+        "minimal": null,
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": null,
+        "max": null
+      },
+      "inputLimits": {
+        "images": {
+          "resize": {
+            "maxWidth": 2000,
+            "maxHeight": 2000,
+            "maxBytes": 4718592,
+            "jpegQuality": 80
+          }
+        }
+      },
+      "type": "chat"
+    },
+    "chat:gemini-4-hydrogen": {
+      "id": "gemini-4-hydrogen",
+      "name": "Gemini 4 Hydrogen",
+      "api": "google-generative-ai",
+      "provider": "opencode",
+      "baseUrl": "https://opencode.ai/inference/google/v1beta",
+      "reasoning": true,
       "input": ["text", "image"],
       "cost": {
         "input": 1.5,
         "output": 7.5,
+        "cacheRead": 0.075,
+        "cacheWrite": 0
+      },
+      "contextWindow": 1048576,
+      "maxTokens": 65536,
+      "thinkingLevelMap": {
+        "off": null,
+        "minimal": null,
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": "xhigh",
+        "max": null
+      },
+      "inputLimits": {
+        "images": {
+          "resize": {
+            "maxWidth": 2000,
+            "maxHeight": 2000,
+            "maxBytes": 4718592,
+            "jpegQuality": 80
+          }
+        }
+      },
+      "type": "chat"
+    },
+    "chat:gemini-4-neon": {
+      "id": "gemini-4-neon",
+      "name": "Gemini 4 Neon",
+      "api": "google-generative-ai",
+      "provider": "opencode",
+      "baseUrl": "https://opencode.ai/inference/google/v1beta",
+      "reasoning": true,
+      "input": ["text", "image"],
+      "cost": {
+        "input": 3,
+        "output": 15,
         "cacheRead": 0.15,
         "cacheWrite": 0
       },
       "contextWindow": 1048576,
       "maxTokens": 65536,
+      "thinkingLevelMap": {
+        "off": null,
+        "minimal": null,
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": "xhigh",
+        "max": null
+      },
       "inputLimits": {
         "images": {
           "resize": {
@@ -823,12 +1053,12 @@
     }
   },
   "openai-completions": {
-    "chat:big-pickle": {
-      "id": "big-pickle",
-      "name": "Big Pickle",
+    "chat:beam-free": {
+      "id": "beam-free",
+      "name": "Beam Free",
       "api": "openai-completions",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text"],
       "cost": {
@@ -837,92 +1067,46 @@
         "cacheRead": 0,
         "cacheWrite": 0
       },
+      "contextWindow": 1048576,
+      "maxTokens": 131072,
       "compat": {
         "supportsStore": false,
         "supportsDeveloperRole": false,
         "supportsStrictMode": true,
         "maxTokensField": "max_tokens"
       },
-      "contextWindow": 200000,
-      "maxTokens": 32000,
+      "thinkingLevelMap": {
+        "off": null,
+        "minimal": null,
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": "xhigh",
+        "max": "max"
+      },
       "type": "chat"
     },
-    "chat:deepseek-v4-flash": {
-      "id": "deepseek-v4-flash",
-      "name": "DeepSeek V4 Flash",
+    "chat:big-pickle": {
+      "id": "big-pickle",
+      "name": "Big Pickle",
       "api": "openai-completions",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text"],
       "cost": {
-        "input": 0.14,
-        "output": 0.28,
-        "cacheRead": 0.028,
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
         "cacheWrite": 0
       },
+      "contextWindow": 200000,
+      "maxTokens": 32000,
       "compat": {
         "supportsStore": false,
         "supportsDeveloperRole": false,
         "supportsStrictMode": true,
-        "maxTokensField": "max_tokens",
-        "supportsLongCacheRetention": false,
-        "requiresReasoningContentOnAssistantMessages": true
-      },
-      "contextWindow": 1000000,
-      "maxTokens": 384000,
-      "thinkingLevelMap": {
-        "off": null,
-        "minimal": null,
-        "low": "low",
-        "medium": null,
-        "high": "high",
-        "xhigh": null,
-        "max": "max"
-      },
-      "type": "chat"
-    },
-    "chat:deepseek-v4-flash-vision-exp": {
-      "id": "deepseek-v4-flash-vision-exp",
-      "name": "DeepSeek V4 Flash Vision Exp",
-      "api": "openai-completions",
-      "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
-      "reasoning": true,
-      "input": ["text", "image"],
-      "cost": {
-        "input": 0.14,
-        "output": 0.28,
-        "cacheRead": 0.028,
-        "cacheWrite": 0
-      },
-      "compat": {
-        "supportsStore": false,
-        "supportsDeveloperRole": false,
-        "supportsStrictMode": true,
-        "maxTokensField": "max_tokens",
-        "requiresReasoningContentOnAssistantMessages": true
-      },
-      "contextWindow": 1000000,
-      "maxTokens": 384000,
-      "thinkingLevelMap": {
-        "off": null,
-        "minimal": null,
-        "low": "low",
-        "medium": null,
-        "high": "high",
-        "xhigh": null,
-        "max": "max"
-      },
-      "inputLimits": {
-        "images": {
-          "resize": {
-            "maxWidth": 2000,
-            "maxHeight": 2000,
-            "maxBytes": 4718592,
-            "jpegQuality": 80
-          }
-        }
+        "maxTokensField": "max_tokens"
       },
       "type": "chat"
     },
@@ -931,15 +1115,17 @@
       "name": "DeepSeek V4 Pro",
       "api": "openai-completions",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text"],
       "cost": {
         "input": 1.74,
-        "output": 3.84,
+        "output": 3.48,
         "cacheRead": 0.145,
         "cacheWrite": 0
       },
+      "contextWindow": 1000000,
+      "maxTokens": 384000,
       "compat": {
         "supportsStore": false,
         "supportsDeveloperRole": false,
@@ -948,8 +1134,6 @@
         "supportsLongCacheRetention": false,
         "requiresReasoningContentOnAssistantMessages": true
       },
-      "contextWindow": 1000000,
-      "maxTokens": 384000,
       "thinkingLevelMap": {
         "off": null,
         "minimal": null,
@@ -963,10 +1147,10 @@
     },
     "chat:deepseek-v4.1-flash": {
       "id": "deepseek-v4.1-flash",
-      "name": "DeepSeek V4.1 Flash",
+      "name": "DeepSeek V4.1 Flash 1017",
       "api": "openai-completions",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -975,15 +1159,16 @@
         "cacheRead": 0.006,
         "cacheWrite": 0
       },
+      "contextWindow": 1000000,
+      "maxTokens": 384000,
       "compat": {
         "supportsStore": false,
         "supportsDeveloperRole": false,
         "supportsStrictMode": true,
         "maxTokensField": "max_tokens",
+        "supportsLongCacheRetention": false,
         "requiresReasoningContentOnAssistantMessages": true
       },
-      "contextWindow": 1000000,
-      "maxTokens": 384000,
       "thinkingLevelMap": {
         "off": null,
         "minimal": null,
@@ -1005,83 +1190,79 @@
       },
       "type": "chat"
     },
-    "chat:glm-5": {
-      "id": "glm-5",
-      "name": "GLM-5",
+    "chat:deepseek-v4.1-flash-free": {
+      "id": "deepseek-v4.1-flash-free",
+      "name": "DeepSeek V4.1 Flash Free",
       "api": "openai-completions",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
-      "input": ["text"],
+      "input": ["text", "image"],
       "cost": {
-        "input": 1,
-        "output": 3.2,
-        "cacheRead": 0.2,
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
         "cacheWrite": 0
       },
+      "contextWindow": 200000,
+      "maxTokens": 32000,
       "compat": {
         "supportsStore": false,
         "supportsDeveloperRole": false,
         "supportsStrictMode": true,
-        "maxTokensField": "max_tokens"
+        "maxTokensField": "max_tokens",
+        "requiresReasoningContentOnAssistantMessages": true
       },
-      "contextWindow": 204800,
-      "maxTokens": 131072,
-      "type": "chat"
-    },
-    "chat:glm-5.1": {
-      "id": "glm-5.1",
-      "name": "GLM-5.1",
-      "api": "openai-completions",
-      "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
-      "reasoning": true,
-      "input": ["text"],
-      "cost": {
-        "input": 1.4,
-        "output": 4.4,
-        "cacheRead": 0.26,
-        "cacheWrite": 0
-      },
-      "compat": {
-        "supportsStore": false,
-        "supportsDeveloperRole": false,
-        "supportsStrictMode": true,
-        "maxTokensField": "max_tokens"
-      },
-      "contextWindow": 204800,
-      "maxTokens": 131072,
-      "type": "chat"
-    },
-    "chat:glm-5.2": {
-      "id": "glm-5.2",
-      "name": "GLM-5.2",
-      "api": "openai-completions",
-      "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
-      "reasoning": true,
-      "input": ["text"],
-      "cost": {
-        "input": 1.4,
-        "output": 4.4,
-        "cacheRead": 0.26,
-        "cacheWrite": 0
-      },
-      "compat": {
-        "supportsStore": false,
-        "supportsDeveloperRole": false,
-        "supportsStrictMode": true,
-        "maxTokensField": "max_tokens"
-      },
-      "contextWindow": 1000000,
-      "maxTokens": 131072,
       "thinkingLevelMap": {
         "off": null,
         "minimal": null,
-        "low": null,
+        "low": "low",
         "medium": null,
         "high": "high",
         "xhigh": null,
+        "max": "max"
+      },
+      "inputLimits": {
+        "images": {
+          "resize": {
+            "maxWidth": 2000,
+            "maxHeight": 2000,
+            "maxBytes": 4718592,
+            "jpegQuality": 80
+          }
+        }
+      },
+      "type": "chat"
+    },
+    "chat:flint-40b-free": {
+      "id": "flint-40b-free",
+      "name": "Flint 40B Free",
+      "api": "openai-completions",
+      "provider": "opencode",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
+      "reasoning": true,
+      "input": ["text"],
+      "cost": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      },
+      "contextWindow": 262144,
+      "maxTokens": 65536,
+      "compat": {
+        "supportsStore": false,
+        "supportsDeveloperRole": false,
+        "supportsStrictMode": true,
+        "maxTokensField": "max_tokens"
+      },
+      "thinkingLevelMap": {
+        "off": null,
+        "minimal": null,
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": "xhigh",
         "max": "max"
       },
       "type": "chat"
@@ -1091,7 +1272,7 @@
       "name": "GLM-5.3",
       "api": "openai-completions",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text"],
       "cost": {
@@ -1100,14 +1281,14 @@
         "cacheRead": 0.26,
         "cacheWrite": 0
       },
+      "contextWindow": 1000000,
+      "maxTokens": 131072,
       "compat": {
         "supportsStore": false,
         "supportsDeveloperRole": false,
         "supportsStrictMode": true,
         "maxTokensField": "max_tokens"
       },
-      "contextWindow": 1000000,
-      "maxTokens": 131072,
       "thinkingLevelMap": {
         "off": null,
         "minimal": null,
@@ -1124,7 +1305,7 @@
       "name": "GLM-5.3-Flash",
       "api": "openai-completions",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -1133,19 +1314,129 @@
         "cacheRead": 0.03,
         "cacheWrite": 0
       },
+      "contextWindow": 1000000,
+      "maxTokens": 131072,
       "compat": {
         "supportsStore": false,
         "supportsDeveloperRole": false,
         "supportsStrictMode": true,
         "maxTokensField": "max_tokens"
       },
-      "contextWindow": 1000000,
-      "maxTokens": 131072,
       "thinkingLevelMap": {
         "off": null,
         "minimal": null,
         "low": "low",
         "medium": null,
+        "high": "high",
+        "xhigh": null,
+        "max": "max"
+      },
+      "inputLimits": {
+        "images": {
+          "resize": {
+            "maxWidth": 2000,
+            "maxHeight": 2000,
+            "maxBytes": 4718592,
+            "jpegQuality": 80
+          }
+        }
+      },
+      "type": "chat"
+    },
+    "chat:hy4-flash-free": {
+      "id": "hy4-flash-free",
+      "name": "Hy4 flash Free",
+      "api": "openai-completions",
+      "provider": "opencode",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
+      "reasoning": true,
+      "input": ["text", "image"],
+      "cost": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      },
+      "contextWindow": 1048576,
+      "maxTokens": 65536,
+      "compat": {
+        "supportsStore": false,
+        "supportsDeveloperRole": false,
+        "supportsStrictMode": true,
+        "maxTokensField": "max_tokens"
+      },
+      "thinkingLevelMap": {
+        "off": "none",
+        "minimal": null,
+        "low": null,
+        "medium": null,
+        "high": "high",
+        "xhigh": null,
+        "max": null
+      },
+      "inputLimits": {
+        "images": {
+          "resize": {
+            "maxWidth": 2000,
+            "maxHeight": 2000,
+            "maxBytes": 4718592,
+            "jpegQuality": 80
+          }
+        }
+      },
+      "type": "chat"
+    },
+    "chat:iceman-free": {
+      "id": "iceman-free",
+      "name": "Iceman Free",
+      "api": "openai-completions",
+      "provider": "opencode",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
+      "reasoning": true,
+      "input": ["text"],
+      "cost": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      },
+      "contextWindow": 262144,
+      "maxTokens": 131072,
+      "compat": {
+        "supportsStore": false,
+        "supportsDeveloperRole": false,
+        "supportsStrictMode": true,
+        "maxTokensField": "max_tokens"
+      },
+      "type": "chat"
+    },
+    "chat:inkling-2-small-free": {
+      "id": "inkling-2-small-free",
+      "name": "Inkling 2 Small Free",
+      "api": "openai-completions",
+      "provider": "opencode",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
+      "reasoning": true,
+      "input": ["text", "image"],
+      "cost": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      },
+      "contextWindow": 1048576,
+      "maxTokens": 131072,
+      "compat": {
+        "supportsStore": false,
+        "supportsDeveloperRole": false,
+        "supportsStrictMode": true,
+        "maxTokensField": "max_tokens"
+      },
+      "thinkingLevelMap": {
+        "off": "none",
+        "minimal": "minimal",
+        "low": "low",
+        "medium": "medium",
         "high": "high",
         "xhigh": null,
         "max": "max"
@@ -1167,15 +1458,17 @@
       "name": "Kimi K2.5",
       "api": "openai-completions",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
         "input": 0.6,
         "output": 3,
-        "cacheRead": 0.08,
+        "cacheRead": 0.1,
         "cacheWrite": 0
       },
+      "contextWindow": 262144,
+      "maxTokens": 65536,
       "compat": {
         "supportsStore": false,
         "supportsDeveloperRole": false,
@@ -1183,8 +1476,6 @@
         "maxTokensField": "max_tokens",
         "supportsLongCacheRetention": false
       },
-      "contextWindow": 262144,
-      "maxTokens": 65536,
       "inputLimits": {
         "images": {
           "resize": {
@@ -1202,7 +1493,7 @@
       "name": "Kimi K2.6",
       "api": "openai-completions",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -1211,6 +1502,8 @@
         "cacheRead": 0.16,
         "cacheWrite": 0
       },
+      "contextWindow": 262144,
+      "maxTokens": 65536,
       "compat": {
         "supportsStore": false,
         "supportsDeveloperRole": false,
@@ -1220,8 +1513,6 @@
         "maxTokensField": "max_tokens",
         "supportsLongCacheRetention": false
       },
-      "contextWindow": 262144,
-      "maxTokens": 65536,
       "inputLimits": {
         "images": {
           "resize": {
@@ -1239,7 +1530,7 @@
       "name": "Kimi K2.7 Code",
       "api": "openai-completions",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -1248,14 +1539,14 @@
         "cacheRead": 0.19,
         "cacheWrite": 0
       },
+      "contextWindow": 262144,
+      "maxTokens": 262144,
       "compat": {
         "supportsStore": false,
         "supportsDeveloperRole": false,
         "supportsStrictMode": true,
         "maxTokensField": "max_tokens"
       },
-      "contextWindow": 262144,
-      "maxTokens": 262144,
       "inputLimits": {
         "images": {
           "resize": {
@@ -1273,15 +1564,17 @@
       "name": "Kimi K3",
       "api": "openai-completions",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
         "input": 3,
         "output": 15,
         "cacheRead": 0.3,
-        "cacheWrite": 0
+        "cacheWrite": 3
       },
+      "contextWindow": 1048576,
+      "maxTokens": 1048576,
       "compat": {
         "supportsStore": false,
         "supportsDeveloperRole": false,
@@ -1290,14 +1583,12 @@
         "supportsMidConvoSystemMessages": true,
         "supportsMidConvoToolAdditions": true
       },
-      "contextWindow": 1048576,
-      "maxTokens": 131072,
       "thinkingLevelMap": {
         "off": null,
         "minimal": null,
-        "low": null,
+        "low": "low",
         "medium": null,
-        "high": null,
+        "high": "high",
         "xhigh": null,
         "max": "max"
       },
@@ -1313,36 +1604,12 @@
       },
       "type": "chat"
     },
-    "chat:ling-3.0-flash-fin-free": {
-      "id": "ling-3.0-flash-fin-free",
-      "name": "Ling 3.0 Flash Fin Free",
+    "chat:longcat-2.5-free": {
+      "id": "longcat-2.5-free",
+      "name": "LongCat 2.5 Free",
       "api": "openai-completions",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
-      "reasoning": true,
-      "input": ["text"],
-      "cost": {
-        "input": 0,
-        "output": 0,
-        "cacheRead": 0,
-        "cacheWrite": 0
-      },
-      "compat": {
-        "supportsStore": false,
-        "supportsDeveloperRole": false,
-        "supportsStrictMode": true,
-        "maxTokensField": "max_tokens"
-      },
-      "contextWindow": 262144,
-      "maxTokens": 32768,
-      "type": "chat"
-    },
-    "chat:longcat-2.5-preview-free": {
-      "id": "longcat-2.5-preview-free",
-      "name": "LongCat 2.5 Preview Free",
-      "api": "openai-completions",
-      "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -1351,14 +1618,14 @@
         "cacheRead": 0,
         "cacheWrite": 0
       },
+      "contextWindow": 1000000,
+      "maxTokens": 262144,
       "compat": {
         "supportsStore": false,
         "supportsDeveloperRole": false,
         "supportsStrictMode": true,
         "maxTokensField": "max_tokens"
       },
-      "contextWindow": 1000000,
-      "maxTokens": 131072,
       "inputLimits": {
         "images": {
           "resize": {
@@ -1376,7 +1643,7 @@
       "name": "MiMo-V2.6-Flash Free",
       "api": "openai-completions",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -1385,14 +1652,14 @@
         "cacheRead": 0,
         "cacheWrite": 0
       },
+      "contextWindow": 200000,
+      "maxTokens": 32000,
       "compat": {
         "supportsStore": false,
         "supportsDeveloperRole": false,
         "supportsStrictMode": true,
         "maxTokensField": "max_tokens"
       },
-      "contextWindow": 200000,
-      "maxTokens": 32000,
       "inputLimits": {
         "images": {
           "resize": {
@@ -1410,7 +1677,7 @@
       "name": "MiniMax-M2.5",
       "api": "openai-completions",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text"],
       "cost": {
@@ -1419,14 +1686,14 @@
         "cacheRead": 0.06,
         "cacheWrite": 0
       },
+      "contextWindow": 204800,
+      "maxTokens": 131072,
       "compat": {
         "supportsStore": false,
         "supportsDeveloperRole": false,
         "supportsStrictMode": true,
         "maxTokensField": "max_tokens"
       },
-      "contextWindow": 204800,
-      "maxTokens": 131072,
       "type": "chat"
     },
     "chat:minimax-m2.7": {
@@ -1434,7 +1701,7 @@
       "name": "MiniMax-M2.7",
       "api": "openai-completions",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text"],
       "cost": {
@@ -1443,6 +1710,8 @@
         "cacheRead": 0.06,
         "cacheWrite": 0
       },
+      "contextWindow": 204800,
+      "maxTokens": 131072,
       "compat": {
         "supportsStore": false,
         "supportsDeveloperRole": false,
@@ -1450,8 +1719,6 @@
         "maxTokensField": "max_tokens",
         "supportsLongCacheRetention": false
       },
-      "contextWindow": 204800,
-      "maxTokens": 131072,
       "type": "chat"
     },
     "chat:minimax-m3": {
@@ -1459,7 +1726,7 @@
       "name": "MiniMax-M3",
       "api": "openai-completions",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -1468,14 +1735,14 @@
         "cacheRead": 0.06,
         "cacheWrite": 0
       },
+      "contextWindow": 512000,
+      "maxTokens": 128000,
       "compat": {
         "supportsStore": false,
         "supportsDeveloperRole": false,
         "supportsStrictMode": true,
         "maxTokensField": "max_tokens"
       },
-      "contextWindow": 512000,
-      "maxTokens": 128000,
       "inputLimits": {
         "images": {
           "resize": {
@@ -1488,28 +1755,47 @@
       },
       "type": "chat"
     },
-    "chat:nemotron-3-ultra-free": {
-      "id": "nemotron-3-ultra-free",
-      "name": "Nemotron 3 Ultra Free",
+    "chat:mistral-large-4": {
+      "id": "mistral-large-4",
+      "name": "Mistral Large 4",
       "api": "openai-completions",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
-      "input": ["text"],
+      "input": ["text", "image"],
       "cost": {
-        "input": 0,
-        "output": 0,
-        "cacheRead": 0,
+        "input": 0.68,
+        "output": 2.09,
+        "cacheRead": 0.07,
         "cacheWrite": 0
       },
+      "contextWindow": 524288,
+      "maxTokens": 262144,
       "compat": {
         "supportsStore": false,
         "supportsDeveloperRole": false,
         "supportsStrictMode": true,
         "maxTokensField": "max_tokens"
       },
-      "contextWindow": 1000000,
-      "maxTokens": 128000,
+      "thinkingLevelMap": {
+        "off": "none",
+        "minimal": null,
+        "low": null,
+        "medium": null,
+        "high": "high",
+        "xhigh": null,
+        "max": null
+      },
+      "inputLimits": {
+        "images": {
+          "resize": {
+            "maxWidth": 2000,
+            "maxHeight": 2000,
+            "maxBytes": 4718592,
+            "jpegQuality": 80
+          }
+        }
+      },
       "type": "chat"
     },
     "chat:nemotron-3.5-lightning-free": {
@@ -1517,7 +1803,7 @@
       "name": "Nemotron 3.5 Lightning Free",
       "api": "openai-completions",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text"],
       "cost": {
@@ -1526,14 +1812,57 @@
         "cacheRead": 0,
         "cacheWrite": 0
       },
+      "contextWindow": 262144,
+      "maxTokens": 262144,
       "compat": {
         "supportsStore": false,
         "supportsDeveloperRole": false,
         "supportsStrictMode": true,
         "maxTokensField": "max_tokens"
       },
-      "contextWindow": 262144,
-      "maxTokens": 262144,
+      "type": "chat"
+    },
+    "chat:nemotron-3.5-super-vl-free": {
+      "id": "nemotron-3.5-super-vl-free",
+      "name": "Nemotron 3.5 Super VL Free",
+      "api": "openai-completions",
+      "provider": "opencode",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
+      "reasoning": true,
+      "input": ["text", "image"],
+      "cost": {
+        "input": 0,
+        "output": 0,
+        "cacheRead": 0,
+        "cacheWrite": 0
+      },
+      "contextWindow": 1048576,
+      "maxTokens": 131072,
+      "compat": {
+        "supportsStore": false,
+        "supportsDeveloperRole": false,
+        "supportsStrictMode": true,
+        "maxTokensField": "max_tokens"
+      },
+      "thinkingLevelMap": {
+        "off": "none",
+        "minimal": "minimal",
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": "xhigh",
+        "max": null
+      },
+      "inputLimits": {
+        "images": {
+          "resize": {
+            "maxWidth": 2000,
+            "maxHeight": 2000,
+            "maxBytes": 4718592,
+            "jpegQuality": 80
+          }
+        }
+      },
       "type": "chat"
     },
     "chat:qwen3.8-max": {
@@ -1541,7 +1870,7 @@
       "name": "Qwen3.8 Max",
       "api": "openai-completions",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -1550,14 +1879,23 @@
         "cacheRead": 0.25,
         "cacheWrite": 2.5
       },
+      "contextWindow": 262144,
+      "maxTokens": 131072,
       "compat": {
         "supportsStore": false,
         "supportsDeveloperRole": false,
         "supportsStrictMode": true,
         "maxTokensField": "max_tokens"
       },
-      "contextWindow": 262144,
-      "maxTokens": 131072,
+      "thinkingLevelMap": {
+        "off": null,
+        "minimal": null,
+        "low": "low",
+        "medium": "medium",
+        "high": null,
+        "xhigh": "xhigh",
+        "max": null
+      },
       "inputLimits": {
         "images": {
           "resize": {
@@ -1570,46 +1908,36 @@
       },
       "type": "chat"
     },
-    "chat:space-bunny-free": {
-      "id": "space-bunny-free",
-      "name": "Space Bunny Free",
+    "chat:tidepool-alpha-free": {
+      "id": "tidepool-alpha-free",
+      "name": "Tidepool Alpha Free",
       "api": "openai-completions",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
-      "input": ["text", "image"],
+      "input": ["text"],
       "cost": {
         "input": 0,
         "output": 0,
         "cacheRead": 0,
         "cacheWrite": 0
       },
+      "contextWindow": 1048576,
+      "maxTokens": 131072,
       "compat": {
         "supportsStore": false,
         "supportsDeveloperRole": false,
         "supportsStrictMode": true,
         "maxTokensField": "max_tokens"
       },
-      "contextWindow": 1048576,
-      "maxTokens": 524288,
       "thinkingLevelMap": {
         "off": null,
-        "minimal": null,
+        "minimal": "minimal",
         "low": "low",
         "medium": "medium",
         "high": "high",
         "xhigh": "xhigh",
         "max": "max"
-      },
-      "inputLimits": {
-        "images": {
-          "resize": {
-            "maxWidth": 2000,
-            "maxHeight": 2000,
-            "maxBytes": 4718592,
-            "jpegQuality": 80
-          }
-        }
       },
       "type": "chat"
     }
@@ -1620,7 +1948,7 @@
       "name": "GPT-5",
       "api": "openai-responses",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -1629,12 +1957,12 @@
         "cacheRead": 0.107,
         "cacheWrite": 0
       },
+      "contextWindow": 400000,
+      "maxTokens": 128000,
       "compat": {
         "sessionAffinityFormat": "openai-nosession",
         "supportsOpenAIGrammarTools": true
       },
-      "contextWindow": 400000,
-      "maxTokens": 128000,
       "thinkingLevelMap": {
         "off": null,
         "minimal": "minimal",
@@ -1661,7 +1989,7 @@
       "name": "GPT-5 Codex",
       "api": "openai-responses",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -1670,12 +1998,12 @@
         "cacheRead": 0.107,
         "cacheWrite": 0
       },
+      "contextWindow": 400000,
+      "maxTokens": 128000,
       "compat": {
         "sessionAffinityFormat": "openai-nosession",
         "supportsOpenAIGrammarTools": true
       },
-      "contextWindow": 400000,
-      "maxTokens": 128000,
       "thinkingLevelMap": {
         "off": null,
         "minimal": null,
@@ -1702,7 +2030,7 @@
       "name": "GPT-5 Nano",
       "api": "openai-responses",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -1711,12 +2039,12 @@
         "cacheRead": 0.005,
         "cacheWrite": 0
       },
+      "contextWindow": 400000,
+      "maxTokens": 128000,
       "compat": {
         "sessionAffinityFormat": "openai-nosession",
         "supportsOpenAIGrammarTools": true
       },
-      "contextWindow": 400000,
-      "maxTokens": 128000,
       "thinkingLevelMap": {
         "off": null,
         "minimal": "minimal",
@@ -1743,7 +2071,7 @@
       "name": "GPT-5.1",
       "api": "openai-responses",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -1752,12 +2080,12 @@
         "cacheRead": 0.107,
         "cacheWrite": 0
       },
+      "contextWindow": 400000,
+      "maxTokens": 128000,
       "compat": {
         "sessionAffinityFormat": "openai-nosession",
         "supportsOpenAIGrammarTools": true
       },
-      "contextWindow": 400000,
-      "maxTokens": 128000,
       "thinkingLevelMap": {
         "off": null,
         "minimal": null,
@@ -1784,7 +2112,7 @@
       "name": "GPT-5.1 Codex",
       "api": "openai-responses",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -1793,12 +2121,12 @@
         "cacheRead": 0.107,
         "cacheWrite": 0
       },
+      "contextWindow": 400000,
+      "maxTokens": 128000,
       "compat": {
         "sessionAffinityFormat": "openai-nosession",
         "supportsOpenAIGrammarTools": true
       },
-      "contextWindow": 400000,
-      "maxTokens": 128000,
       "thinkingLevelMap": {
         "off": null,
         "minimal": null,
@@ -1825,7 +2153,7 @@
       "name": "GPT-5.1 Codex Max",
       "api": "openai-responses",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -1834,12 +2162,12 @@
         "cacheRead": 0.125,
         "cacheWrite": 0
       },
+      "contextWindow": 400000,
+      "maxTokens": 128000,
       "compat": {
         "sessionAffinityFormat": "openai-nosession",
         "supportsOpenAIGrammarTools": true
       },
-      "contextWindow": 400000,
-      "maxTokens": 128000,
       "thinkingLevelMap": {
         "off": null,
         "minimal": null,
@@ -1866,7 +2194,7 @@
       "name": "GPT-5.1 Codex Mini",
       "api": "openai-responses",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -1875,12 +2203,12 @@
         "cacheRead": 0.025,
         "cacheWrite": 0
       },
+      "contextWindow": 400000,
+      "maxTokens": 128000,
       "compat": {
         "sessionAffinityFormat": "openai-nosession",
         "supportsOpenAIGrammarTools": true
       },
-      "contextWindow": 400000,
-      "maxTokens": 128000,
       "thinkingLevelMap": {
         "off": null,
         "minimal": null,
@@ -1907,7 +2235,7 @@
       "name": "GPT-5.2",
       "api": "openai-responses",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -1916,12 +2244,12 @@
         "cacheRead": 0.175,
         "cacheWrite": 0
       },
+      "contextWindow": 400000,
+      "maxTokens": 128000,
       "compat": {
         "sessionAffinityFormat": "openai-nosession",
         "supportsOpenAIGrammarTools": true
       },
-      "contextWindow": 400000,
-      "maxTokens": 128000,
       "thinkingLevelMap": {
         "off": null,
         "minimal": null,
@@ -1948,7 +2276,7 @@
       "name": "GPT-5.2 Codex",
       "api": "openai-responses",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -1957,12 +2285,12 @@
         "cacheRead": 0.175,
         "cacheWrite": 0
       },
+      "contextWindow": 400000,
+      "maxTokens": 128000,
       "compat": {
         "sessionAffinityFormat": "openai-nosession",
         "supportsOpenAIGrammarTools": true
       },
-      "contextWindow": 400000,
-      "maxTokens": 128000,
       "thinkingLevelMap": {
         "off": null,
         "minimal": null,
@@ -1989,7 +2317,7 @@
       "name": "GPT-5.3 Codex",
       "api": "openai-responses",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -1998,12 +2326,12 @@
         "cacheRead": 0.175,
         "cacheWrite": 0
       },
+      "contextWindow": 400000,
+      "maxTokens": 128000,
       "compat": {
         "sessionAffinityFormat": "openai-nosession",
         "supportsOpenAIGrammarTools": true
       },
-      "contextWindow": 400000,
-      "maxTokens": 128000,
       "thinkingLevelMap": {
         "off": null,
         "minimal": null,
@@ -2030,23 +2358,31 @@
       "name": "GPT-5.4",
       "api": "openai-responses",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
         "input": 2.5,
         "output": 15,
         "cacheRead": 0.25,
-        "cacheWrite": 0
-      },
-      "compat": {
-        "sessionAffinityFormat": "openai-nosession",
-        "supportsOpenAIGrammarTools": true,
-        "supportsMidConvoSystemMessages": true,
-        "supportsAdditionalTools": true
+        "cacheWrite": 0,
+        "tiers": [
+          {
+            "inputTokensAbove": 272000,
+            "input": 5,
+            "output": 22.5,
+            "cacheRead": 0.5,
+            "cacheWrite": 0
+          }
+        ]
       },
       "contextWindow": 272000,
       "maxTokens": 128000,
+      "compat": {
+        "sessionAffinityFormat": "openai-nosession",
+        "supportsMidConvoSystemMessages": true,
+        "supportsOpenAIGrammarTools": true
+      },
       "thinkingLevelMap": {
         "off": null,
         "minimal": null,
@@ -2073,7 +2409,7 @@
       "name": "GPT-5.4 Mini",
       "api": "openai-responses",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -2082,14 +2418,13 @@
         "cacheRead": 0.075,
         "cacheWrite": 0
       },
-      "compat": {
-        "sessionAffinityFormat": "openai-nosession",
-        "supportsOpenAIGrammarTools": true,
-        "supportsMidConvoSystemMessages": true,
-        "supportsAdditionalTools": true
-      },
       "contextWindow": 400000,
       "maxTokens": 128000,
+      "compat": {
+        "sessionAffinityFormat": "openai-nosession",
+        "supportsMidConvoSystemMessages": true,
+        "supportsOpenAIGrammarTools": true
+      },
       "thinkingLevelMap": {
         "off": null,
         "minimal": null,
@@ -2116,7 +2451,7 @@
       "name": "GPT-5.4 Nano",
       "api": "openai-responses",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -2125,12 +2460,12 @@
         "cacheRead": 0.02,
         "cacheWrite": 0
       },
+      "contextWindow": 400000,
+      "maxTokens": 128000,
       "compat": {
         "sessionAffinityFormat": "openai-nosession",
         "supportsOpenAIGrammarTools": true
       },
-      "contextWindow": 400000,
-      "maxTokens": 128000,
       "thinkingLevelMap": {
         "off": null,
         "minimal": null,
@@ -2157,7 +2492,7 @@
       "name": "GPT-5.4 Pro",
       "api": "openai-responses",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -2166,14 +2501,13 @@
         "cacheRead": 30,
         "cacheWrite": 0
       },
-      "compat": {
-        "sessionAffinityFormat": "openai-nosession",
-        "supportsOpenAIGrammarTools": true,
-        "supportsMidConvoSystemMessages": true,
-        "supportsAdditionalTools": true
-      },
       "contextWindow": 1050000,
       "maxTokens": 128000,
+      "compat": {
+        "sessionAffinityFormat": "openai-nosession",
+        "supportsMidConvoSystemMessages": true,
+        "supportsOpenAIGrammarTools": true
+      },
       "thinkingLevelMap": {
         "off": null,
         "minimal": null,
@@ -2200,23 +2534,31 @@
       "name": "GPT-5.5",
       "api": "openai-responses",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
         "input": 5,
         "output": 30,
         "cacheRead": 0.5,
-        "cacheWrite": 0
-      },
-      "compat": {
-        "sessionAffinityFormat": "openai-nosession",
-        "supportsOpenAIGrammarTools": true,
-        "supportsMidConvoSystemMessages": true,
-        "supportsAdditionalTools": true
+        "cacheWrite": 0,
+        "tiers": [
+          {
+            "inputTokensAbove": 272000,
+            "input": 10,
+            "output": 45,
+            "cacheRead": 1,
+            "cacheWrite": 0
+          }
+        ]
       },
       "contextWindow": 1050000,
       "maxTokens": 128000,
+      "compat": {
+        "sessionAffinityFormat": "openai-nosession",
+        "supportsMidConvoSystemMessages": true,
+        "supportsOpenAIGrammarTools": true
+      },
       "thinkingLevelMap": {
         "off": null,
         "minimal": null,
@@ -2243,7 +2585,7 @@
       "name": "GPT-5.5 Pro",
       "api": "openai-responses",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -2252,12 +2594,12 @@
         "cacheRead": 30,
         "cacheWrite": 0
       },
+      "contextWindow": 1050000,
+      "maxTokens": 128000,
       "compat": {
         "sessionAffinityFormat": "openai-nosession",
         "supportsOpenAIGrammarTools": true
       },
-      "contextWindow": 1050000,
-      "maxTokens": 128000,
       "thinkingLevelMap": {
         "off": null,
         "minimal": null,
@@ -2284,23 +2626,32 @@
       "name": "GPT-5.6 Luna",
       "api": "openai-responses",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
         "input": 0.2,
         "output": 1.2,
         "cacheRead": 0.02,
-        "cacheWrite": 0.25
-      },
-      "compat": {
-        "sessionAffinityFormat": "openai-nosession",
-        "supportsOpenAIGrammarTools": true,
-        "supportsMidConvoSystemMessages": true,
-        "supportsAdditionalTools": true
+        "cacheWrite": 0.25,
+        "tiers": [
+          {
+            "inputTokensAbove": 272000,
+            "input": 0.4,
+            "output": 1.8,
+            "cacheRead": 0.04,
+            "cacheWrite": 0.5
+          }
+        ]
       },
       "contextWindow": 1050000,
       "maxTokens": 128000,
+      "compat": {
+        "sessionAffinityFormat": "openai-nosession",
+        "supportsMidConvoSystemMessages": true,
+        "supportsAdditionalTools": true,
+        "supportsOpenAIGrammarTools": true
+      },
       "thinkingLevelMap": {
         "off": null,
         "minimal": null,
@@ -2327,23 +2678,32 @@
       "name": "GPT-5.6 Sol",
       "api": "openai-responses",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
         "input": 4,
         "output": 20,
         "cacheRead": 0.4,
-        "cacheWrite": 5
-      },
-      "compat": {
-        "sessionAffinityFormat": "openai-nosession",
-        "supportsOpenAIGrammarTools": true,
-        "supportsMidConvoSystemMessages": true,
-        "supportsAdditionalTools": true
+        "cacheWrite": 5,
+        "tiers": [
+          {
+            "inputTokensAbove": 272000,
+            "input": 8,
+            "output": 30,
+            "cacheRead": 0.8,
+            "cacheWrite": 10
+          }
+        ]
       },
       "contextWindow": 1050000,
       "maxTokens": 128000,
+      "compat": {
+        "sessionAffinityFormat": "openai-nosession",
+        "supportsMidConvoSystemMessages": true,
+        "supportsAdditionalTools": true,
+        "supportsOpenAIGrammarTools": true
+      },
       "thinkingLevelMap": {
         "off": null,
         "minimal": null,
@@ -2370,23 +2730,32 @@
       "name": "GPT-5.6 Terra",
       "api": "openai-responses",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
-        "input": 2.5,
-        "output": 15,
-        "cacheRead": 0.25,
-        "cacheWrite": 3.125
-      },
-      "compat": {
-        "sessionAffinityFormat": "openai-nosession",
-        "supportsOpenAIGrammarTools": true,
-        "supportsMidConvoSystemMessages": true,
-        "supportsAdditionalTools": true
+        "input": 2,
+        "output": 12,
+        "cacheRead": 0.2,
+        "cacheWrite": 2.5,
+        "tiers": [
+          {
+            "inputTokensAbove": 272000,
+            "input": 4,
+            "output": 18,
+            "cacheRead": 0.4,
+            "cacheWrite": 5
+          }
+        ]
       },
       "contextWindow": 1050000,
       "maxTokens": 128000,
+      "compat": {
+        "sessionAffinityFormat": "openai-nosession",
+        "supportsMidConvoSystemMessages": true,
+        "supportsAdditionalTools": true,
+        "supportsOpenAIGrammarTools": true
+      },
       "thinkingLevelMap": {
         "off": null,
         "minimal": null,
@@ -2413,23 +2782,32 @@
       "name": "GPT-6 Astra",
       "api": "openai-responses",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
         "input": 10,
         "output": 50,
         "cacheRead": 1,
-        "cacheWrite": 12.5
-      },
-      "compat": {
-        "sessionAffinityFormat": "openai-nosession",
-        "supportsOpenAIGrammarTools": true,
-        "supportsMidConvoSystemMessages": true,
-        "supportsAdditionalTools": true
+        "cacheWrite": 12.5,
+        "tiers": [
+          {
+            "inputTokensAbove": 272000,
+            "input": 20,
+            "output": 75,
+            "cacheRead": 2,
+            "cacheWrite": 25
+          }
+        ]
       },
       "contextWindow": 1050000,
       "maxTokens": 128000,
+      "compat": {
+        "sessionAffinityFormat": "openai-nosession",
+        "supportsMidConvoSystemMessages": true,
+        "supportsAdditionalTools": true,
+        "supportsOpenAIGrammarTools": true
+      },
       "thinkingLevelMap": {
         "off": null,
         "minimal": null,
@@ -2456,23 +2834,32 @@
       "name": "GPT-6 Luna",
       "api": "openai-responses",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
         "input": 0.1,
         "output": 0.5,
         "cacheRead": 0.01,
-        "cacheWrite": 0.125
-      },
-      "compat": {
-        "sessionAffinityFormat": "openai-nosession",
-        "supportsOpenAIGrammarTools": true,
-        "supportsMidConvoSystemMessages": true,
-        "supportsAdditionalTools": true
+        "cacheWrite": 0.125,
+        "tiers": [
+          {
+            "inputTokensAbove": 272000,
+            "input": 0.2,
+            "output": 0.75,
+            "cacheRead": 0.02,
+            "cacheWrite": 0.25
+          }
+        ]
       },
       "contextWindow": 1050000,
       "maxTokens": 128000,
+      "compat": {
+        "sessionAffinityFormat": "openai-nosession",
+        "supportsMidConvoSystemMessages": true,
+        "supportsAdditionalTools": true,
+        "supportsOpenAIGrammarTools": true
+      },
       "thinkingLevelMap": {
         "off": "none",
         "minimal": null,
@@ -2499,25 +2886,190 @@
       "name": "GPT-6 Sol",
       "api": "openai-responses",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
         "input": 2,
         "output": 10,
         "cacheRead": 0.2,
-        "cacheWrite": 2.5
-      },
-      "compat": {
-        "sessionAffinityFormat": "openai-nosession",
-        "supportsOpenAIGrammarTools": true,
-        "supportsMidConvoSystemMessages": true,
-        "supportsAdditionalTools": true
+        "cacheWrite": 2.5,
+        "tiers": [
+          {
+            "inputTokensAbove": 272000,
+            "input": 4,
+            "output": 15,
+            "cacheRead": 0.4,
+            "cacheWrite": 5
+          }
+        ]
       },
       "contextWindow": 1050000,
       "maxTokens": 128000,
+      "compat": {
+        "sessionAffinityFormat": "openai-nosession",
+        "supportsMidConvoSystemMessages": true,
+        "supportsAdditionalTools": true,
+        "supportsOpenAIGrammarTools": true
+      },
       "thinkingLevelMap": {
         "off": "none",
+        "minimal": null,
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": "xhigh",
+        "max": "max"
+      },
+      "inputLimits": {
+        "images": {
+          "resize": {
+            "maxWidth": 2000,
+            "maxHeight": 2000,
+            "maxBytes": 4718592,
+            "jpegQuality": 80
+          }
+        }
+      },
+      "type": "chat"
+    },
+    "chat:gpt-6.1-sol": {
+      "id": "gpt-6.1-sol",
+      "name": "GPT-6.1 Sol",
+      "api": "openai-responses",
+      "provider": "opencode",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
+      "reasoning": true,
+      "input": ["text", "image"],
+      "cost": {
+        "input": 2,
+        "output": 10,
+        "cacheRead": 0.1,
+        "cacheWrite": 2.5,
+        "tiers": [
+          {
+            "inputTokensAbove": 272000,
+            "input": 4,
+            "output": 15,
+            "cacheRead": 0.2,
+            "cacheWrite": 5
+          }
+        ]
+      },
+      "contextWindow": 1050000,
+      "maxTokens": 128000,
+      "compat": {
+        "sessionAffinityFormat": "openai-nosession",
+        "supportsMidConvoSystemMessages": true,
+        "supportsAdditionalTools": true,
+        "supportsOpenAIGrammarTools": true
+      },
+      "thinkingLevelMap": {
+        "off": null,
+        "minimal": null,
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": "xhigh",
+        "max": "max"
+      },
+      "inputLimits": {
+        "images": {
+          "resize": {
+            "maxWidth": 2000,
+            "maxHeight": 2000,
+            "maxBytes": 4718592,
+            "jpegQuality": 80
+          }
+        }
+      },
+      "type": "chat"
+    },
+    "chat:gpt-6.2-astra": {
+      "id": "gpt-6.2-astra",
+      "name": "GPT-6.2 Astra",
+      "api": "openai-responses",
+      "provider": "opencode",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
+      "reasoning": true,
+      "input": ["text", "image"],
+      "cost": {
+        "input": 8,
+        "output": 40,
+        "cacheRead": 0.4,
+        "cacheWrite": 10,
+        "tiers": [
+          {
+            "inputTokensAbove": 272000,
+            "input": 16,
+            "output": 60,
+            "cacheRead": 0.8,
+            "cacheWrite": 20
+          }
+        ]
+      },
+      "contextWindow": 1050000,
+      "maxTokens": 128000,
+      "compat": {
+        "sessionAffinityFormat": "openai-nosession",
+        "supportsMidConvoSystemMessages": true,
+        "supportsAdditionalTools": true,
+        "supportsOpenAIGrammarTools": true
+      },
+      "thinkingLevelMap": {
+        "off": null,
+        "minimal": null,
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": "xhigh",
+        "max": "max"
+      },
+      "inputLimits": {
+        "images": {
+          "resize": {
+            "maxWidth": 2000,
+            "maxHeight": 2000,
+            "maxBytes": 4718592,
+            "jpegQuality": 80
+          }
+        }
+      },
+      "type": "chat"
+    },
+    "chat:gpt-6.2-sol": {
+      "id": "gpt-6.2-sol",
+      "name": "GPT-6.2 Sol",
+      "api": "openai-responses",
+      "provider": "opencode",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
+      "reasoning": true,
+      "input": ["text", "image"],
+      "cost": {
+        "input": 2,
+        "output": 10,
+        "cacheRead": 0.1,
+        "cacheWrite": 2.5,
+        "tiers": [
+          {
+            "inputTokensAbove": 272000,
+            "input": 4,
+            "output": 15,
+            "cacheRead": 0.2,
+            "cacheWrite": 5
+          }
+        ]
+      },
+      "contextWindow": 1050000,
+      "maxTokens": 128000,
+      "compat": {
+        "sessionAffinityFormat": "openai-nosession",
+        "supportsMidConvoSystemMessages": true,
+        "supportsAdditionalTools": true,
+        "supportsOpenAIGrammarTools": true
+      },
+      "thinkingLevelMap": {
+        "off": null,
         "minimal": null,
         "low": "low",
         "medium": "medium",
@@ -2542,20 +3094,29 @@
       "name": "Grok 4.5",
       "api": "openai-responses",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
         "input": 2,
         "output": 6,
         "cacheRead": 0.3,
-        "cacheWrite": 0
-      },
-      "compat": {
-        "sessionAffinityFormat": "openai-nosession"
+        "cacheWrite": 0,
+        "tiers": [
+          {
+            "inputTokensAbove": 200000,
+            "input": 4,
+            "output": 12,
+            "cacheRead": 0.6,
+            "cacheWrite": 0
+          }
+        ]
       },
       "contextWindow": 500000,
       "maxTokens": 500000,
+      "compat": {
+        "sessionAffinityFormat": "openai-nosession"
+      },
       "thinkingLevelMap": {
         "off": null,
         "minimal": null,
@@ -2582,20 +3143,29 @@
       "name": "Grok 4.6",
       "api": "openai-responses",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
         "input": 2,
         "output": 6,
         "cacheRead": 0.5,
-        "cacheWrite": 0
-      },
-      "compat": {
-        "sessionAffinityFormat": "openai-nosession"
+        "cacheWrite": 0,
+        "tiers": [
+          {
+            "inputTokensAbove": 200000,
+            "input": 4,
+            "output": 12,
+            "cacheRead": 1,
+            "cacheWrite": 0
+          }
+        ]
       },
       "contextWindow": 500000,
       "maxTokens": 500000,
+      "compat": {
+        "sessionAffinityFormat": "openai-nosession"
+      },
       "thinkingLevelMap": {
         "off": null,
         "minimal": null,
@@ -2622,20 +3192,29 @@
       "name": "Grok 4.7",
       "api": "openai-responses",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
         "input": 2,
         "output": 6,
         "cacheRead": 0.5,
-        "cacheWrite": 0
-      },
-      "compat": {
-        "sessionAffinityFormat": "openai-nosession"
+        "cacheWrite": 0,
+        "tiers": [
+          {
+            "inputTokensAbove": 200000,
+            "input": 4,
+            "output": 12,
+            "cacheRead": 1,
+            "cacheWrite": 0
+          }
+        ]
       },
       "contextWindow": 500000,
       "maxTokens": 500000,
+      "compat": {
+        "sessionAffinityFormat": "openai-nosession"
+      },
       "thinkingLevelMap": {
         "off": null,
         "minimal": null,
@@ -2662,7 +3241,7 @@
       "name": "Grok Build 0.1",
       "api": "openai-responses",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -2671,12 +3250,12 @@
         "cacheRead": 0.2,
         "cacheWrite": 0
       },
+      "contextWindow": 256000,
+      "maxTokens": 256000,
       "compat": {
         "sessionAffinityFormat": "openai-nosession",
         "supportsReasoningEffort": false
       },
-      "contextWindow": 256000,
-      "maxTokens": 256000,
       "thinkingLevelMap": {
         "off": null,
         "minimal": null,
@@ -2695,12 +3274,61 @@
       },
       "type": "chat"
     },
+    "chat:muse-ember-1.0": {
+      "id": "muse-ember-1.0",
+      "name": "Muse Ember 1.0",
+      "api": "openai-responses",
+      "provider": "opencode",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
+      "reasoning": true,
+      "input": ["text", "image"],
+      "cost": {
+        "input": 0.1,
+        "output": 0.5,
+        "cacheRead": 0.004,
+        "cacheWrite": 0,
+        "tiers": [
+          {
+            "inputTokensAbove": 200000,
+            "input": 0.3,
+            "output": 1.5,
+            "cacheRead": 0.012,
+            "cacheWrite": 0
+          }
+        ]
+      },
+      "contextWindow": 1048576,
+      "maxTokens": 270000,
+      "compat": {
+        "sessionAffinityFormat": "openai-nosession"
+      },
+      "thinkingLevelMap": {
+        "off": null,
+        "minimal": "minimal",
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": "xhigh",
+        "max": "max"
+      },
+      "inputLimits": {
+        "images": {
+          "resize": {
+            "maxWidth": 2000,
+            "maxHeight": 2000,
+            "maxBytes": 4718592,
+            "jpegQuality": 80
+          }
+        }
+      },
+      "type": "chat"
+    },
     "chat:muse-spark-1.2": {
       "id": "muse-spark-1.2",
       "name": "Muse Spark 1.2",
       "api": "openai-responses",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -2709,11 +3337,11 @@
         "cacheRead": 0.15,
         "cacheWrite": 0
       },
+      "contextWindow": 1048576,
+      "maxTokens": 131072,
       "compat": {
         "sessionAffinityFormat": "openai-nosession"
       },
-      "contextWindow": 1048576,
-      "maxTokens": 131072,
       "thinkingLevelMap": {
         "off": null,
         "minimal": "minimal",
@@ -2740,7 +3368,7 @@
       "name": "Muse Spark 1.3",
       "api": "openai-responses",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
@@ -2749,11 +3377,11 @@
         "cacheRead": 0.15,
         "cacheWrite": 0
       },
+      "contextWindow": 1048576,
+      "maxTokens": 131072,
       "compat": {
         "sessionAffinityFormat": "openai-nosession"
       },
-      "contextWindow": 1048576,
-      "maxTokens": 131072,
       "thinkingLevelMap": {
         "off": null,
         "minimal": "minimal",
@@ -2775,25 +3403,25 @@
       },
       "type": "chat"
     },
-    "chat:muse-spark-1.3-contributor-free": {
-      "id": "muse-spark-1.3-contributor-free",
-      "name": "Muse Spark 1.3 Free",
+    "chat:muse-wonder-1.0": {
+      "id": "muse-wonder-1.0",
+      "name": "Muse Wonder",
       "api": "openai-responses",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/openai/v1",
       "reasoning": true,
       "input": ["text", "image"],
       "cost": {
-        "input": 0,
-        "output": 0,
-        "cacheRead": 0,
+        "input": 4,
+        "output": 20,
+        "cacheRead": 0.2,
         "cacheWrite": 0
-      },
-      "compat": {
-        "sessionAffinityFormat": "openai-nosession"
       },
       "contextWindow": 1048576,
       "maxTokens": 131072,
+      "compat": {
+        "sessionAffinityFormat": "openai-nosession"
+      },
       "thinkingLevelMap": {
         "off": null,
         "minimal": "minimal",
@@ -2801,7 +3429,7 @@
         "medium": "medium",
         "high": "high",
         "xhigh": "xhigh",
-        "max": null
+        "max": "max"
       },
       "inputLimits": {
         "images": {
@@ -2823,7 +3451,7 @@
       "name": "Jev 1.13",
       "api": "typesafe-system-one",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/systemone/v1",
       "input": ["text"],
       "cost": {
         "input": 0.042,
@@ -2839,7 +3467,7 @@
       "name": "Jev 1.13 Free",
       "api": "typesafe-system-one",
       "provider": "opencode",
-      "baseUrl": "https://opencode.ai/zen/v1",
+      "baseUrl": "https://opencode.ai/inference/systemone/v1",
       "input": ["text"],
       "cost": {
         "input": 0,
