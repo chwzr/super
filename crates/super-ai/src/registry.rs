@@ -8,7 +8,9 @@ use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
-/// Generated model data verified against `@earendil-works/pi-ai` 0.99.1.
+/// Pi's model data as pi.dev serves it to Pi 1.5.2; `Cargo.toml` records the
+/// revision. `kimi-coding` is still the data of `@earendil-works/pi-ai` 0.99.1,
+/// and `cursor`, `databricks-unity-gateway` and `snowflake-cortex` are our own.
 const BUILTIN_PROVIDER_CATALOGS: &[&str] = &[
     include_str!("../data/providers/amazon-bedrock.json"),
     include_str!("../data/providers/ant-ling.json"),

@@ -39,7 +39,10 @@ release_commit = "d86654abb8862e201933517d6f1fce9f88dd117f"
 release_published_at = "2026-09-29T18:27:00Z"
 parity_commit = "d86654abb8862e201933517d6f1fce9f88dd117f"
 parity_checked_at = "2026-09-30T02:43:50Z"
-catalog_package = "@earendil-works/pi-ai@0.99.1"
+catalog_source = "https://pi.dev/api/models"
+catalog_pi_version = "1.5.2"
+catalog_revision = "sha256-db3ccd4e76a67e5cf90f2a3b30d50382765e336391545f02a061655019df7511"
+catalog_published_at = "2026-11-19T13:22:02Z"
 
 [workspace.dependencies]
 anyhow = "1"

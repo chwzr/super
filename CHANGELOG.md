@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Changed
+
+- Updated the built-in model catalog to Pi's list of 19 November 2026. Added
+  Claude Fable 5.2 and Haiku 5.5, GPT-6.2 Sol and Astra, GPT-6.1 Terra, the
+  Gemini 4 models, Kimi K3.1 Pro, Mistral Large 4 and Muse Ember and Wonder,
+  with current prices and limits, and the new addresses of OpenCode and the
+  Qwen token plans. Models their providers retired are gone from the list.
+  Kimi For Coding keeps its earlier list.
+
 ## 0.1.0 - 2026-12-03
 
 ### Added

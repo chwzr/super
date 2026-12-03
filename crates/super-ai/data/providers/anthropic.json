@@ -16,10 +16,15 @@
       },
       "contextWindow": 1000000,
       "maxTokens": 128000,
+      "thinkingLevelMap": {
+        "off": null,
+        "xhigh": "xhigh",
+        "max": "max"
+      },
       "compat": {
+        "forceAdaptiveThinking": true,
         "supportsMidConvoSystemMessages": true,
         "supportsMidConvoToolChanges": true,
-        "forceAdaptiveThinking": true,
         "supportsStrictTools": true,
         "allowedFallbackModels": [
           {
@@ -43,11 +48,6 @@
             }
           }
         ]
-      },
-      "thinkingLevelMap": {
-        "off": null,
-        "xhigh": "xhigh",
-        "max": "max"
       },
       "promptCache": {
         "short": 300,
@@ -83,17 +83,75 @@
       },
       "contextWindow": 1000000,
       "maxTokens": 128000,
-      "compat": {
-        "supportsMidConvoEffort": true,
-        "supportsMidConvoSystemMessages": true,
-        "supportsMidConvoToolChanges": true,
-        "forceAdaptiveThinking": true,
-        "supportsStrictTools": true
-      },
       "thinkingLevelMap": {
         "off": null,
         "xhigh": "xhigh",
         "max": "max"
+      },
+      "compat": {
+        "forceAdaptiveThinking": true,
+        "supportsMidConvoEffort": true,
+        "supportsMidConvoSystemMessages": true,
+        "supportsMidConvoToolChanges": true,
+        "supportsStrictTools": true
+      },
+      "promptCache": {
+        "short": 300,
+        "long": 3600
+      },
+      "inputLimits": {
+        "maxRequestBytes": 33554432,
+        "images": {
+          "maxPerRequest": 600,
+          "resize": {
+            "maxWidth": 2000,
+            "maxHeight": 2000,
+            "maxBytes": 4718592,
+            "jpegQuality": 80
+          }
+        }
+      },
+      "type": "chat"
+    },
+    "chat:claude-fable-5-2": {
+      "id": "claude-fable-5-2",
+      "name": "Claude Fable 5.2",
+      "api": "anthropic-messages",
+      "provider": "anthropic",
+      "baseUrl": "https://api.anthropic.com",
+      "reasoning": true,
+      "input": ["text", "image"],
+      "cost": {
+        "input": 8,
+        "output": 40,
+        "cacheRead": 0.2,
+        "cacheWrite": 10
+      },
+      "contextWindow": 1000000,
+      "maxTokens": 128000,
+      "thinkingLevelMap": {
+        "off": null,
+        "xhigh": "xhigh",
+        "max": "max"
+      },
+      "compat": {
+        "forceAdaptiveThinking": true,
+        "supportsMidConvoEffort": true,
+        "supportsMidConvoSystemMessages": true,
+        "supportsMidConvoToolChanges": true,
+        "supportsStrictTools": true,
+        "allowedFallbackModels": [
+          {
+            "provider": "anthropic",
+            "model": "claude-opus-5",
+            "cost": {
+              "input": 5,
+              "output": 25,
+              "cacheRead": 0.5,
+              "cacheWrite": 6.25
+            }
+          }
+        ]
       },
       "promptCache": {
         "short": 300,
@@ -177,6 +235,65 @@
         "maxRequestBytes": 33554432,
         "images": {
           "maxPerRequest": 100,
+          "resize": {
+            "maxWidth": 2000,
+            "maxHeight": 2000,
+            "maxBytes": 4718592,
+            "jpegQuality": 80
+          }
+        }
+      },
+      "type": "chat"
+    },
+    "chat:claude-haiku-5-5": {
+      "id": "claude-haiku-5-5",
+      "name": "Claude Haiku 5.5",
+      "api": "anthropic-messages",
+      "provider": "anthropic",
+      "baseUrl": "https://api.anthropic.com",
+      "reasoning": true,
+      "input": ["text", "image"],
+      "cost": {
+        "input": 0.1,
+        "output": 0.5,
+        "cacheRead": 0.01,
+        "cacheWrite": 0.125,
+        "tiers": [
+          {
+            "inputTokensAbove": 100000,
+            "input": 0.5,
+            "output": 2.5,
+            "cacheRead": 0.05,
+            "cacheWrite": 0.625
+          }
+        ]
+      },
+      "contextWindow": 1000000,
+      "maxTokens": 128000,
+      "thinkingLevelMap": {
+        "minimal": null,
+        "low": "low",
+        "medium": "medium",
+        "high": "high",
+        "xhigh": "xhigh",
+        "max": "max"
+      },
+      "compat": {
+        "forceAdaptiveThinking": true,
+        "supportsTemperature": false,
+        "supportsMidConvoEffort": true,
+        "supportsMidConvoSystemMessages": true,
+        "supportsMidConvoToolChanges": true,
+        "supportsStrictTools": true
+      },
+      "promptCache": {
+        "short": 300,
+        "long": 3600
+      },
+      "inputLimits": {
+        "maxRequestBytes": 33554432,
+        "images": {
+          "maxPerRequest": 600,
           "resize": {
             "maxWidth": 2000,
             "maxHeight": 2000,
@@ -361,16 +478,16 @@
       },
       "contextWindow": 1000000,
       "maxTokens": 128000,
-      "compat": {
-        "supportsMidConvoSystemMessages": true,
-        "supportsMidConvoToolChanges": true,
-        "forceAdaptiveThinking": true,
-        "supportsTemperature": false,
-        "supportsStrictTools": true
-      },
       "thinkingLevelMap": {
         "xhigh": "xhigh",
         "max": "max"
+      },
+      "compat": {
+        "forceAdaptiveThinking": true,
+        "supportsTemperature": false,
+        "supportsMidConvoSystemMessages": true,
+        "supportsMidConvoToolChanges": true,
+        "supportsStrictTools": true
       },
       "promptCache": {
         "short": 300,
@@ -406,18 +523,17 @@
       },
       "contextWindow": 1000000,
       "maxTokens": 128000,
+      "thinkingLevelMap": {
+        "xhigh": "xhigh",
+        "max": "max"
+      },
       "compat": {
+        "forceAdaptiveThinking": true,
+        "supportsTemperature": false,
         "supportsMidConvoEffort": true,
         "supportsMidConvoSystemMessages": true,
         "supportsMidConvoToolChanges": true,
-        "forceAdaptiveThinking": true,
-        "supportsTemperature": false,
         "supportsStrictTools": true
-      },
-      "thinkingLevelMap": {
-        "off": null,
-        "xhigh": "xhigh",
-        "max": "max"
       },
       "promptCache": {
         "short": 300,
@@ -463,11 +579,11 @@
         "max": "max"
       },
       "compat": {
+        "forceAdaptiveThinking": true,
+        "supportsTemperature": false,
         "supportsMidConvoEffort": true,
         "supportsMidConvoSystemMessages": true,
         "supportsMidConvoToolChanges": true,
-        "forceAdaptiveThinking": true,
-        "supportsTemperature": false,
         "supportsStrictTools": true
       },
       "promptCache": {
@@ -502,7 +618,7 @@
         "cacheRead": 0.3,
         "cacheWrite": 3.75
       },
-      "contextWindow": 1000000,
+      "contextWindow": 200000,
       "maxTokens": 64000,
       "compat": {
         "supportsStrictTools": true
@@ -514,7 +630,7 @@
       "inputLimits": {
         "maxRequestBytes": 33554432,
         "images": {
-          "maxPerRequest": 600,
+          "maxPerRequest": 100,
           "resize": {
             "maxWidth": 2000,
             "maxHeight": 2000,
@@ -539,7 +655,7 @@
         "cacheRead": 0.3,
         "cacheWrite": 3.75
       },
-      "contextWindow": 1000000,
+      "contextWindow": 200000,
       "maxTokens": 64000,
       "compat": {
         "supportsStrictTools": true
@@ -551,7 +667,7 @@
       "inputLimits": {
         "maxRequestBytes": 33554432,
         "images": {
-          "maxPerRequest": 600,
+          "maxPerRequest": 100,
           "resize": {
             "maxWidth": 2000,
             "maxHeight": 2000,
@@ -625,6 +741,7 @@
       },
       "compat": {
         "forceAdaptiveThinking": true,
+        "supportsTemperature": false,
         "supportsStrictTools": true
       },
       "promptCache": {
@@ -656,7 +773,7 @@
       "cost": {
         "input": 2,
         "output": 10,
-        "cacheRead": 0.2,
+        "cacheRead": 0.1,
         "cacheWrite": 2.5
       },
       "contextWindow": 1000000,
@@ -671,11 +788,11 @@
         "max": "max"
       },
       "compat": {
+        "forceAdaptiveThinking": true,
+        "supportsTemperature": false,
         "supportsMidConvoEffort": true,
         "supportsMidConvoSystemMessages": true,
         "supportsMidConvoToolChanges": true,
-        "forceAdaptiveThinking": true,
-        "supportsTemperature": false,
         "supportsStrictTools": true
       },
       "promptCache": {
